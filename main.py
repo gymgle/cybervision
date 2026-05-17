@@ -1,4 +1,4 @@
-"""Game Auto — Screen recognition and auto-key-press tool."""
+"""Auto Player — Screen recognition and auto-key-press tool."""
 
 import ctypes
 import importlib.util
@@ -22,6 +22,7 @@ try:
     import numpy as np
     from PIL import Image, ImageTk
     from pynput.keyboard import Controller as _KbdCtrl
+    from pynput.keyboard import GlobalHotKeys as _GlobalHotKeys
     from pynput.keyboard import Key
     from pynput.mouse import Button as _MouseBtn
     from pynput.mouse import Controller as _MouseCtrl
@@ -245,7 +246,7 @@ class Scanner(threading.Thread):
 class App:
     def __init__(self, root: tk.Tk, scale: float = 1.0) -> None:
         self.root = root
-        self.root.title("Game Auto")
+        self.root.title("Auto Player")
         # Scale factor relative to a 96-DPI baseline (e.g. 2.0 on a 192-DPI display).
         self._scale: float = scale
         self.root.minsize(int(900 * self._scale), int(600 * self._scale))
@@ -258,6 +259,11 @@ class App:
         self.log_q: "queue.Queue[str]" = queue.Queue()
         self._sel_idx: Optional[int] = None
 
+        # Global hotkey settings (defaults; overridden by saved config)
+        self._start_hotkey: str = "f9"
+        self._stop_hotkey: str = "f10"
+        self._hotkey_listener: "Optional[_GlobalHotKeys]" = None
+
         self._build_menu()
         self._build_toolbar()
         self._build_main()
@@ -265,6 +271,7 @@ class App:
 
         self._load_rules()
         self._poll_log()
+        self._setup_hotkey_listener()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
     # ── Menu ──────────────────────────────────────────────────────────────────
@@ -307,6 +314,30 @@ class App:
         )
         self._cb_monitor.pack(side=tk.LEFT, padx=(2, 0))
         self._populate_monitors()
+
+        ttk.Separator(bar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6, pady=2)
+
+        ttk.Label(bar, text="启动键:").pack(side=tk.LEFT, padx=(0, 2))
+        self._var_start_hotkey = tk.StringVar(value=self._start_hotkey.upper())
+        ttk.Label(
+            bar, textvariable=self._var_start_hotkey, width=6,
+            relief="sunken", anchor=tk.CENTER,
+        ).pack(side=tk.LEFT)
+        ttk.Button(
+            bar, text="设置", width=4,
+            command=lambda: self._configure_hotkey("start"),
+        ).pack(side=tk.LEFT, padx=(2, 8))
+
+        ttk.Label(bar, text="停止键:").pack(side=tk.LEFT, padx=(0, 2))
+        self._var_stop_hotkey = tk.StringVar(value=self._stop_hotkey.upper())
+        ttk.Label(
+            bar, textvariable=self._var_stop_hotkey, width=6,
+            relief="sunken", anchor=tk.CENTER,
+        ).pack(side=tk.LEFT)
+        ttk.Button(
+            bar, text="设置", width=4,
+            command=lambda: self._configure_hotkey("stop"),
+        ).pack(side=tk.LEFT, padx=(2, 0))
 
         self._var_status = tk.StringVar(value="● 就绪")
         ttk.Label(bar, textvariable=self._var_status).pack(side=tk.RIGHT, padx=8)
@@ -408,12 +439,20 @@ class App:
         # Key
         lbl(2, "触发按键:")
         self._var_key = tk.StringVar()
-        ttk.Entry(g, textvariable=self._var_key).grid(
-            row=2, column=1, sticky=tk.EW, pady=3
-        )
+        key_row = ttk.Frame(g)
+        key_row.grid(row=2, column=1, sticky=tk.EW, pady=3)
+        key_row.columnconfigure(0, weight=1)
+        ttk.Label(
+            key_row, textvariable=self._var_key,
+            relief="sunken", anchor=tk.W, padding=(4, 2),
+        ).grid(row=0, column=0, sticky=tk.EW)
+        ttk.Button(
+            key_row, text="设置", width=4,
+            command=self._capture_rule_key,
+        ).grid(row=0, column=1, padx=(3, 0))
         ttk.Label(
             g,
-            text="例如: f1  space  a  enter  click  right_click",
+            text="支持键盘按键或鼠标动作",
             foreground="gray",
             font=("TkDefaultFont", 8),
         ).grid(row=3, column=1, sticky=tk.W)
@@ -602,6 +641,93 @@ class App:
         self._save_rules()
         self._append_log(f"规则 '{r.name}' 已保存。")
 
+    def _capture_rule_key(self) -> None:
+        """Open a dialog to capture a keyboard key or select a mouse action."""
+        dlg = tk.Toplevel(self.root)
+        dlg.title("设置触发按键")
+        dlg.resizable(False, False)
+        dlg.grab_set()
+        dlg.focus_set()
+
+        def _centre() -> None:
+            dlg.update_idletasks()
+            w, h = dlg.winfo_width(), dlg.winfo_height()
+            rx, ry = self.root.winfo_rootx(), self.root.winfo_rooty()
+            rw, rh = self.root.winfo_width(), self.root.winfo_height()
+            dlg.geometry(f"+{rx + (rw - w) // 2}+{ry + (rh - h) // 2}")
+        dlg.after(0, _centre)
+
+        captured_key: list = []
+        captured_var = tk.StringVar(value="等待按键…")
+
+        # ── Keyboard section ───────────────────────────────────────────────────
+        kb_frame = ttk.LabelFrame(dlg, text="键盘按键", padding=(12, 6))
+        kb_frame.pack(fill=tk.X, padx=12, pady=(12, 6))
+        ttk.Label(kb_frame, text="按下任意键盘按键以捕获:").pack(anchor=tk.W)
+        ttk.Label(
+            kb_frame, textvariable=captured_var,
+            foreground="#0078d4", font=("TkDefaultFont", 12, "bold"),
+            anchor=tk.CENTER, width=18,
+        ).pack(pady=(4, 0))
+
+        _KEYSYM_REMAP: dict = {
+            "Return": "enter", "Escape": "esc", "space": "space",
+            "Tab": "tab", "BackSpace": "backspace", "Delete": "delete",
+            "Insert": "insert", "Home": "home", "End": "end",
+            "Prior": "pageup", "Next": "pagedown",
+            "Up": "up", "Down": "down", "Left": "left", "Right": "right",
+            "Caps_Lock": "caps_lock", "Num_Lock": "num_lock",
+            "Scroll_Lock": "scroll_lock", "Print": "print_screen",
+            **{f"F{i}": f"f{i}" for i in range(1, 13)},
+        }
+        _IGNORE = {
+            "Shift_L", "Shift_R", "Control_L", "Control_R",
+            "Alt_L", "Alt_R", "Super_L", "Super_R",
+        }
+
+        def on_key(event: tk.Event) -> None:
+            if event.keysym in _IGNORE:
+                return
+            key = _KEYSYM_REMAP.get(event.keysym)
+            if key is None:
+                key = event.keysym.lower() if len(event.keysym) > 1 else event.char or event.keysym.lower()
+            captured_key.clear()
+            captured_key.append(key)
+            captured_var.set(key.upper())
+
+        dlg.bind("<Key>", on_key)
+
+        # ── Mouse section ──────────────────────────────────────────────────────
+        ms_frame = ttk.LabelFrame(dlg, text="鼠标动作", padding=(12, 6))
+        ms_frame.pack(fill=tk.X, padx=12, pady=(0, 6))
+        ttk.Label(ms_frame, text="或点击以选择鼠标动作:").pack(anchor=tk.W, pady=(0, 4))
+        mouse_btn_row = ttk.Frame(ms_frame)
+        mouse_btn_row.pack()
+
+        def pick_mouse(action: str) -> None:
+            captured_key.clear()
+            captured_key.append(action)
+            captured_var.set(action.replace("_", " ").upper())
+
+        ttk.Button(mouse_btn_row, text="左键点击", width=10,
+                   command=lambda: pick_mouse("click")).pack(side=tk.LEFT, padx=3)
+        ttk.Button(mouse_btn_row, text="右键点击", width=10,
+                   command=lambda: pick_mouse("right_click")).pack(side=tk.LEFT, padx=3)
+        ttk.Button(mouse_btn_row, text="中键点击", width=10,
+                   command=lambda: pick_mouse("middle_click")).pack(side=tk.LEFT, padx=3)
+
+        # ── Confirm / Cancel ───────────────────────────────────────────────────
+        def confirm() -> None:
+            if captured_key:
+                self._var_key.set(captured_key[0])
+            dlg.destroy()
+
+        action_row = ttk.Frame(dlg, padding=(12, 4, 12, 12))
+        action_row.pack()
+        ttk.Button(action_row, text="确认", command=confirm, width=8).pack(side=tk.LEFT, padx=4)
+        ttk.Button(action_row, text="取消", command=dlg.destroy, width=8).pack(side=tk.LEFT, padx=4)
+        dlg.wait_window()
+
     def _browse_image(self) -> None:
         path = filedialog.askopenfilename(
             title="选择模板图片",
@@ -683,7 +809,125 @@ class App:
         self._btn_stop.config(state=tk.DISABLED)
         self._var_status.set("● 已停止")
 
-    # ── Log ───────────────────────────────────────────────────────────────────
+    # ── Global hotkey listener ─────────────────────────────────────────────────
+    def _to_pynput_hotkey(self, hotkey: str) -> str:
+        """Convert 'ctrl+f9' style string to pynput GlobalHotKeys format '<ctrl>+<f9>'."""
+        _REMAP = {"return": "enter", "escape": "esc", "prior": "page_up", "next": "page_down"}
+        parts = hotkey.lower().split("+")
+        converted = []
+        for p in parts:
+            p = p.strip()
+            p = _REMAP.get(p, p)
+            converted.append(p if len(p) == 1 else f"<{p}>")
+        return "+".join(converted)
+
+    def _stop_hotkey_listener(self) -> None:
+        if self._hotkey_listener is not None:
+            try:
+                self._hotkey_listener.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            self._hotkey_listener = None
+
+    def _setup_hotkey_listener(self) -> None:
+        """(Re)start the global hotkey listener with current hotkey settings."""
+        self._stop_hotkey_listener()
+        try:
+            start_key = self._to_pynput_hotkey(self._start_hotkey)
+            stop_key = self._to_pynput_hotkey(self._stop_hotkey)
+            mapping: dict = {start_key: lambda: self.root.after(0, self._start)}
+            if stop_key != start_key:
+                mapping[stop_key] = lambda: self.root.after(0, self._stop)
+            self._hotkey_listener = _GlobalHotKeys(mapping)
+            self._hotkey_listener.start()
+            self._append_log(
+                f"全局快捷键已注册 — 启动: {self._start_hotkey.upper()}  "
+                f"停止: {self._stop_hotkey.upper()}"
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._append_log(f"⚠ 全局快捷键注册失败: {exc}")
+
+    def _configure_hotkey(self, which: str) -> None:
+        """Open a capture dialog to set the global hotkey for start or stop."""
+        dlg = tk.Toplevel(self.root)
+        action = "启动" if which == "start" else "停止"
+        dlg.title(f"设置 [{action}] 全局快捷键")
+        dlg.resizable(False, False)
+        dlg.grab_set()
+        dlg.focus_set()
+
+        # Centre dialog over the main window after it is rendered
+        def _centre() -> None:
+            dlg.update_idletasks()
+            w, h = dlg.winfo_width(), dlg.winfo_height()
+            rx, ry = self.root.winfo_rootx(), self.root.winfo_rooty()
+            rw, rh = self.root.winfo_width(), self.root.winfo_height()
+            dlg.geometry(f"+{rx + (rw - w) // 2}+{ry + (rh - h) // 2}")
+        dlg.after(0, _centre)
+
+        current = self._start_hotkey if which == "start" else self._stop_hotkey
+        ttk.Label(dlg, text=f"当前 [{action}] 快捷键: {current.upper()}", padding=(14, 10)).pack()
+        ttk.Label(dlg, text="请按下新的快捷键 (支持 Ctrl / Alt / Shift 组合):", padding=(14, 0)).pack()
+
+        captured_var = tk.StringVar(value="等待按键…")
+        captured_key: list = []
+        ttk.Label(
+            dlg, textvariable=captured_var, foreground="#0078d4",
+            font=("TkDefaultFont", 12, "bold"), padding=(14, 8),
+        ).pack()
+
+        _KEYSYM_REMAP = {
+            "return": "enter", "escape": "esc",
+            "prior": "page_up", "next": "page_down",
+        }
+        _MODIFIERS = {
+            "Control_L", "Control_R", "Alt_L", "Alt_R",
+            "Shift_L", "Shift_R", "Super_L", "Super_R",
+        }
+
+        def on_key(event: tk.Event) -> None:
+            if event.keysym in _MODIFIERS:
+                return
+            state = int(event.state)
+            mods = []
+            if state & 0x4:
+                mods.append("ctrl")
+            if state & 0x8:
+                mods.append("alt")
+            if state & 0x1:
+                mods.append("shift")
+            key = _KEYSYM_REMAP.get(event.keysym.lower(), event.keysym.lower())
+            result = "+".join(mods + [key])
+            captured_key.clear()
+            captured_key.append(result)
+            captured_var.set(result.upper())
+
+        dlg.bind("<Key>", on_key)
+
+        def confirm() -> None:
+            if not captured_key:
+                dlg.destroy()
+                return
+            key = captured_key[0]
+            if which == "start":
+                self._start_hotkey = key
+                if hasattr(self, "_var_start_hotkey"):
+                    self._var_start_hotkey.set(key.upper())
+            else:
+                self._stop_hotkey = key
+                if hasattr(self, "_var_stop_hotkey"):
+                    self._var_stop_hotkey.set(key.upper())
+            self._setup_hotkey_listener()
+            self._save_rules()
+            dlg.destroy()
+
+        btn_row = ttk.Frame(dlg, padding=(14, 4, 14, 14))
+        btn_row.pack()
+        ttk.Button(btn_row, text="确认", command=confirm, width=8).pack(side=tk.LEFT, padx=4)
+        ttk.Button(btn_row, text="取消", command=dlg.destroy, width=8).pack(side=tk.LEFT, padx=4)
+        dlg.wait_window()
+
+
     def _poll_log(self) -> None:
         try:
             while True:
@@ -706,8 +950,13 @@ class App:
     # ── Persistence ───────────────────────────────────────────────────────────
     def _save_rules(self) -> None:
         try:
+            data = {
+                "rules": [r.to_dict() for r in self.rules],
+                "start_hotkey": self._start_hotkey,
+                "stop_hotkey": self._stop_hotkey,
+            }
             with open(_CONFIG_PATH, "w", encoding="utf-8") as f:
-                json.dump([r.to_dict() for r in self.rules], f, indent=2, ensure_ascii=False)
+                json.dump(data, f, indent=2, ensure_ascii=False)
         except OSError as exc:
             messagebox.showerror("保存失败", str(exc))
 
@@ -717,7 +966,17 @@ class App:
         try:
             with open(_CONFIG_PATH, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            self.rules = [Rule.from_dict(d) for d in data]
+            if isinstance(data, list):
+                # Legacy format: plain array of rules
+                self.rules = [Rule.from_dict(d) for d in data]
+            else:
+                self.rules = [Rule.from_dict(d) for d in data.get("rules", [])]
+                self._start_hotkey = data.get("start_hotkey", self._start_hotkey)
+                self._stop_hotkey = data.get("stop_hotkey", self._stop_hotkey)
+                if hasattr(self, "_var_start_hotkey"):
+                    self._var_start_hotkey.set(self._start_hotkey.upper())
+                if hasattr(self, "_var_stop_hotkey"):
+                    self._var_stop_hotkey.set(self._stop_hotkey.upper())
             self._refresh_tree()
         except (OSError, json.JSONDecodeError) as exc:
             messagebox.showerror("加载失败", str(exc))
@@ -725,6 +984,7 @@ class App:
     # ── Close ─────────────────────────────────────────────────────────────────
     def _on_close(self) -> None:
         self._stop()
+        self._stop_hotkey_listener()
         self._save_rules()
         self.root.destroy()
 
