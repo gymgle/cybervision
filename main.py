@@ -1,0 +1,712 @@
+"""Game Auto — Screen recognition and auto-key-press tool."""
+
+import ctypes
+import importlib.util
+import json
+import os
+import queue
+import sys
+import threading
+import time
+import tkinter as tk
+from dataclasses import dataclass, field
+from tkinter import filedialog, messagebox, ttk
+from typing import Dict, List, Optional
+
+# ── Third-party imports with graceful missing-dependency error ─────────────────
+# Single try/except: if ANY package is absent the except handler always exits,
+# so Pylance knows every name below is bound once we pass this block.
+try:
+    import cv2
+    import mss
+    import numpy as np
+    from PIL import Image, ImageTk
+    from pynput.keyboard import Controller as _KbdCtrl
+    from pynput.keyboard import Key
+except ImportError:
+    _dep_map = {
+        "numpy": "numpy",
+        "opencv-python": "cv2",
+        "mss": "mss",
+        "pynput": "pynput",
+        "Pillow": "PIL",
+    }
+    _missing = [
+        pip for pip, mod in _dep_map.items()
+        if importlib.util.find_spec(mod) is None
+    ]
+    _hint = " ".join(_missing) if _missing else "numpy opencv-python mss pynput Pillow"
+    _root = tk.Tk()
+    _root.withdraw()
+    messagebox.showerror(
+        "缺少依赖",
+        f"请先安装以下依赖包：\n\npip install {_hint}",
+    )
+    sys.exit(1)
+
+# ── Key map ───────────────────────────────────────────────────────────────────
+_KEY_MAP: Dict[str, Key] = {
+    "space": Key.space,
+    "enter": Key.enter,
+    "tab": Key.tab,
+    "backspace": Key.backspace,
+    "delete": Key.delete,
+    "esc": Key.esc,
+    "escape": Key.esc,
+    "shift": Key.shift,
+    "ctrl": Key.ctrl,
+    "alt": Key.alt,
+    "up": Key.up,
+    "down": Key.down,
+    "left": Key.left,
+    "right": Key.right,
+    "home": Key.home,
+    "end": Key.end,
+    "pageup": Key.page_up,
+    "pagedown": Key.page_down,
+    "insert": Key.insert,
+    "caps_lock": Key.caps_lock,
+    "num_lock": Key.num_lock,
+    "scroll_lock": Key.scroll_lock,
+    "print_screen": Key.print_screen,
+    **{f"f{i}": getattr(Key, f"f{i}") for i in range(1, 13)},
+}
+
+
+def parse_key(key_str: str):
+    """Return a pynput Key or single character from *key_str*, or None."""
+    s = key_str.strip().lower()
+    if s in _KEY_MAP:
+        return _KEY_MAP[s]
+    if len(s) == 1:
+        return s
+    return None
+
+
+# ── Config path ───────────────────────────────────────────────────────────────
+_CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rules.json")
+
+
+# ── Data model ────────────────────────────────────────────────────────────────
+@dataclass
+class Rule:
+    name: str
+    image_path: str
+    key: str
+    threshold: float = 0.85
+    cooldown: float = 1.0
+    enabled: bool = True
+    last_triggered: float = field(default=0.0, init=False, repr=False, compare=False)
+
+    def to_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "image_path": self.image_path,
+            "key": self.key,
+            "threshold": self.threshold,
+            "cooldown": self.cooldown,
+            "enabled": self.enabled,
+        }
+
+    @staticmethod
+    def from_dict(d: dict) -> "Rule":
+        return Rule(
+            name=str(d.get("name", "")),
+            image_path=str(d.get("image_path", "")),
+            key=str(d.get("key", "")),
+            threshold=float(d.get("threshold", 0.85)),
+            cooldown=float(d.get("cooldown", 1.0)),
+            enabled=bool(d.get("enabled", True)),
+        )
+
+
+# ── Scanner thread ────────────────────────────────────────────────────────────
+class Scanner(threading.Thread):
+    """Background thread: capture screen → template match → press keys."""
+
+    def __init__(
+        self,
+        rules: List[Rule],
+        interval_ms: int,
+        monitor_idx: int,
+        log_q: "queue.Queue[str]",
+    ) -> None:
+        super().__init__(daemon=True)
+        self.rules = rules
+        self.interval_ms = interval_ms
+        self.monitor_idx = monitor_idx
+        self.log_q = log_q
+        self._stop_evt = threading.Event()
+        self._kbd = _KbdCtrl()
+
+    def stop(self) -> None:
+        self._stop_evt.set()
+
+    def _log(self, msg: str) -> None:
+        self.log_q.put(f"[{time.strftime('%H:%M:%S')}] {msg}")
+
+    def _press(self, key_str: str) -> None:
+        key = parse_key(key_str)
+        if key is None:
+            self._log(f"⚠ 未知按键: '{key_str}'")
+            return
+        self._kbd.press(key)
+        self._kbd.release(key)
+
+    def run(self) -> None:
+        self._log("扫描已启动")
+        with mss.MSS() as sct:
+            monitors = sct.monitors  # [0]=all screens, [1..n]=individual
+            n = len(monitors)
+            while not self._stop_evt.is_set():
+                t0 = time.perf_counter()
+                try:
+                    idx = min(self.monitor_idx, n - 1)
+                    raw = sct.grab(monitors[idx])
+                    img = np.asarray(raw)
+                    gray = cv2.cvtColor(img, cv2.COLOR_BGRA2GRAY)
+                    now = time.time()
+
+                    for rule in self.rules:
+                        if not rule.enabled:
+                            continue
+                        if not rule.image_path or not os.path.isfile(rule.image_path):
+                            continue
+                        if now - rule.last_triggered < rule.cooldown:
+                            continue
+
+                        tmpl = cv2.imread(rule.image_path, cv2.IMREAD_GRAYSCALE)
+                        if tmpl is None:
+                            self._log(f"⚠ '{rule.name}': 无法读取图片")
+                            continue
+
+                        th, tw = tmpl.shape[:2]
+                        gh, gw = gray.shape[:2]
+                        if th > gh or tw > gw:
+                            self._log(f"⚠ '{rule.name}': 模板图片大于屏幕截图")
+                            continue
+
+                        res = cv2.matchTemplate(gray, tmpl, cv2.TM_CCOEFF_NORMED)
+                        _, max_val, _, _ = cv2.minMaxLoc(res)
+
+                        if max_val >= rule.threshold:
+                            self._press(rule.key)
+                            rule.last_triggered = time.time()
+                            self._log(
+                                f"✓ '{rule.name}': 匹配成功 ({max_val:.3f}) → 按键 '{rule.key}'"
+                            )
+
+                except Exception as exc:  # noqa: BLE001
+                    self._log(f"✗ 错误: {exc}")
+
+                elapsed = time.perf_counter() - t0
+                wait = max(0.0, self.interval_ms / 1000.0 - elapsed)
+                self._stop_evt.wait(wait)
+
+        self._log("扫描已停止")
+
+
+# ── GUI application ───────────────────────────────────────────────────────────
+class App:
+    def __init__(self, root: tk.Tk, scale: float = 1.0) -> None:
+        self.root = root
+        self.root.title("Game Auto")
+        # Scale factor relative to a 96-DPI baseline (e.g. 2.0 on a 192-DPI display).
+        self._scale: float = scale
+        self.root.minsize(int(900 * self._scale), int(600 * self._scale))
+        # Treeview row height is a fixed pixel value in the ttk theme and is NOT
+        # automatically affected by tk.scaling — set it explicitly.
+        ttk.Style().configure("Treeview", rowheight=int(22 * self._scale))
+
+        self.rules: List[Rule] = []
+        self.scanner: Optional[Scanner] = None
+        self.log_q: "queue.Queue[str]" = queue.Queue()
+        self._sel_idx: Optional[int] = None
+
+        self._build_menu()
+        self._build_toolbar()
+        self._build_main()
+        self._build_log()
+
+        self._load_rules()
+        self._poll_log()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    # ── Menu ──────────────────────────────────────────────────────────────────
+    def _build_menu(self) -> None:
+        mb = tk.Menu(self.root)
+        fm = tk.Menu(mb, tearoff=False)
+        fm.add_command(label="保存规则", command=self._save_rules, accelerator="Ctrl+S")
+        fm.add_command(label="加载规则", command=self._load_rules)
+        fm.add_separator()
+        fm.add_command(label="退出", command=self._on_close)
+        mb.add_cascade(label="文件", menu=fm)
+        self.root.config(menu=mb)
+        self.root.bind_all("<Control-s>", lambda _: self._save_rules())
+
+    # ── Toolbar ───────────────────────────────────────────────────────────────
+    def _build_toolbar(self) -> None:
+        bar = ttk.Frame(self.root, padding=(6, 4, 6, 0))
+        bar.pack(fill=tk.X)
+
+        self._btn_start = ttk.Button(bar, text="▶  开始", command=self._start, width=10)
+        self._btn_start.pack(side=tk.LEFT, padx=(0, 2))
+
+        self._btn_stop = ttk.Button(
+            bar, text="■  停止", command=self._stop, width=10, state=tk.DISABLED
+        )
+        self._btn_stop.pack(side=tk.LEFT, padx=(0, 10))
+
+        ttk.Separator(bar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6, pady=2)
+
+        ttk.Label(bar, text="扫描间隔 (ms):").pack(side=tk.LEFT)
+        self._var_interval = tk.IntVar(value=200)
+        ttk.Spinbox(
+            bar, from_=50, to=9999, textvariable=self._var_interval, width=7
+        ).pack(side=tk.LEFT, padx=(2, 10))
+
+        ttk.Label(bar, text="显示器:").pack(side=tk.LEFT)
+        self._var_monitor = tk.StringVar()
+        self._cb_monitor = ttk.Combobox(
+            bar, textvariable=self._var_monitor, width=12, state="readonly"
+        )
+        self._cb_monitor.pack(side=tk.LEFT, padx=(2, 0))
+        self._populate_monitors()
+
+        self._var_status = tk.StringVar(value="● 就绪")
+        ttk.Label(bar, textvariable=self._var_status).pack(side=tk.RIGHT, padx=8)
+
+    def _populate_monitors(self) -> None:
+        try:
+            with mss.MSS() as sct:
+                n = len(sct.monitors) - 1
+                values = ["全部屏幕"] + [f"显示器 {i}" for i in range(1, n + 1)]
+        except Exception:  # noqa: BLE001
+            values = ["显示器 1"]
+        self._cb_monitor["values"] = values
+        self._cb_monitor.current(min(1, len(values) - 1))
+
+    def _get_monitor_idx(self) -> int:
+        val = self._var_monitor.get()
+        if val.startswith("全部"):
+            return 0
+        try:
+            return int(val.split()[-1])
+        except (ValueError, IndexError):
+            return 1
+
+    # ── Main area (paned) ─────────────────────────────────────────────────────
+    def _build_main(self) -> None:
+        pw = ttk.PanedWindow(self.root, orient=tk.HORIZONTAL)
+        pw.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
+
+        lf = ttk.LabelFrame(pw, text="规则列表", padding=4)
+        pw.add(lf, weight=3)
+        self._build_rules_panel(lf)
+
+        rf = ttk.LabelFrame(pw, text="规则配置", padding=8)
+        pw.add(rf, weight=2)
+        self._build_settings_panel(rf)
+
+    # ── Rules panel ───────────────────────────────────────────────────────────
+    def _build_rules_panel(self, parent: ttk.LabelFrame) -> None:
+        btn_row = ttk.Frame(parent)
+        btn_row.pack(fill=tk.X, pady=(0, 4))
+        ttk.Button(btn_row, text="＋ 添加", command=self._add_rule).pack(
+            side=tk.LEFT, padx=(0, 4)
+        )
+        ttk.Button(btn_row, text="－ 删除", command=self._remove_rule).pack(side=tk.LEFT)
+
+        cols = ("name", "key", "threshold", "cooldown", "status")
+        headers = ("规则名称", "按键", "阈值", "冷却", "状态")
+        widths = tuple(int(w * self._scale) for w in (150, 70, 70, 70, 55))
+
+        frame = ttk.Frame(parent)
+        frame.pack(fill=tk.BOTH, expand=True)
+
+        self._tree = ttk.Treeview(
+            frame, columns=cols, show="headings", selectmode="browse"
+        )
+        for col, hdr, w in zip(cols, headers, widths):
+            self._tree.heading(col, text=hdr)
+            self._tree.column(col, width=w, anchor=tk.CENTER, stretch=False)
+        self._tree.column("name", anchor=tk.W, stretch=True)
+
+        vsb = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=self._tree.yview)
+        self._tree.configure(yscrollcommand=vsb.set)
+        self._tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        vsb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self._tree.bind("<<TreeviewSelect>>", self._on_select)
+
+    # ── Settings panel ────────────────────────────────────────────────────────
+    def _build_settings_panel(self, parent: ttk.LabelFrame) -> None:
+        g = ttk.Frame(parent)
+        g.pack(fill=tk.BOTH, expand=True)
+        g.columnconfigure(1, weight=1)
+
+        def lbl(row: int, text: str) -> None:
+            ttk.Label(g, text=text).grid(
+                row=row, column=0, sticky=tk.W, pady=3, padx=(0, 8)
+            )
+
+        # Name
+        lbl(0, "规则名称:")
+        self._var_name = tk.StringVar()
+        ttk.Entry(g, textvariable=self._var_name).grid(
+            row=0, column=1, sticky=tk.EW, pady=3
+        )
+
+        # Image path
+        lbl(1, "模板图片:")
+        img_row = ttk.Frame(g)
+        img_row.grid(row=1, column=1, sticky=tk.EW, pady=3)
+        img_row.columnconfigure(0, weight=1)
+        self._var_image = tk.StringVar()
+        ttk.Entry(img_row, textvariable=self._var_image).grid(
+            row=0, column=0, sticky=tk.EW
+        )
+        ttk.Button(img_row, text="…", width=3, command=self._browse_image).grid(
+            row=0, column=1, padx=(3, 0)
+        )
+
+        # Key
+        lbl(2, "触发按键:")
+        self._var_key = tk.StringVar()
+        ttk.Entry(g, textvariable=self._var_key).grid(
+            row=2, column=1, sticky=tk.EW, pady=3
+        )
+        ttk.Label(
+            g,
+            text="例如: f1  space  a  enter  ctrl",
+            foreground="gray",
+            font=("TkDefaultFont", 8),
+        ).grid(row=3, column=1, sticky=tk.W)
+
+        # Threshold
+        lbl(4, "匹配阈值:")
+        thr_row = ttk.Frame(g)
+        thr_row.grid(row=4, column=1, sticky=tk.EW, pady=3)
+        thr_row.columnconfigure(0, weight=1)
+        self._var_threshold = tk.DoubleVar(value=0.85)
+        self._lbl_thr = ttk.Label(thr_row, text="0.85", width=5)
+        ttk.Scale(
+            thr_row,
+            from_=0.50,
+            to=1.00,
+            variable=self._var_threshold,
+            orient=tk.HORIZONTAL,
+            command=lambda v: self._lbl_thr.config(text=f"{float(v):.2f}"),
+        ).grid(row=0, column=0, sticky=tk.EW)
+        self._lbl_thr.grid(row=0, column=1, padx=(4, 0))
+
+        # Cooldown
+        lbl(5, "冷却时间 (s):")
+        self._var_cooldown = tk.DoubleVar(value=1.0)
+        ttk.Spinbox(
+            g,
+            from_=0.1,
+            to=60.0,
+            increment=0.1,
+            textvariable=self._var_cooldown,
+            width=8,
+            format="%.1f",
+        ).grid(row=5, column=1, sticky=tk.W, pady=3)
+
+        # Enabled
+        self._var_enabled = tk.BooleanVar(value=True)
+        ttk.Checkbutton(g, text="启用此规则", variable=self._var_enabled).grid(
+            row=6, column=1, sticky=tk.W, pady=3
+        )
+
+        ttk.Separator(g, orient=tk.HORIZONTAL).grid(
+            row=7, column=0, columnspan=2, sticky=tk.EW, pady=6
+        )
+
+        # Preview
+        self._lbl_preview = ttk.Label(
+            g,
+            text="未选择图片",
+            anchor=tk.CENTER,
+            relief="groove",
+        )
+        self._lbl_preview.grid(
+            row=8, column=0, columnspan=2, sticky=tk.EW, pady=(0, 6), ipady=30
+        )
+
+        # Apply button
+        ttk.Button(g, text="保存修改", command=self._apply_changes).grid(
+            row=9, column=0, columnspan=2, sticky=tk.EW
+        )
+
+    # ── Log panel ─────────────────────────────────────────────────────────────
+    def _build_log(self) -> None:
+        lf = ttk.LabelFrame(self.root, text="运行日志", padding=4)
+        lf.pack(fill=tk.BOTH, padx=6, pady=(0, 6))
+
+        ttk.Button(lf, text="清除", command=self._clear_log).pack(
+            anchor=tk.W, pady=(0, 2)
+        )
+
+        log_frame = ttk.Frame(lf)
+        log_frame.pack(fill=tk.BOTH, expand=True)
+
+        self._log_txt = tk.Text(
+            log_frame,
+            height=8,
+            state=tk.DISABLED,
+            wrap=tk.WORD,
+            bg="#1e1e1e",
+            fg="#d4d4d4",
+            font=("Consolas", 9),
+            insertbackground="white",
+        )
+        vsb = ttk.Scrollbar(log_frame, orient=tk.VERTICAL, command=self._log_txt.yview)
+        self._log_txt.configure(yscrollcommand=vsb.set)
+        vsb.pack(side=tk.RIGHT, fill=tk.Y)
+        self._log_txt.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+    # ── Rule management ───────────────────────────────────────────────────────
+    def _refresh_tree(self) -> None:
+        self._tree.delete(*self._tree.get_children())
+        for rule in self.rules:
+            self._tree.insert(
+                "",
+                tk.END,
+                values=(
+                    rule.name,
+                    rule.key,
+                    f"{rule.threshold:.2f}",
+                    f"{rule.cooldown:.1f}s",
+                    "ON" if rule.enabled else "OFF",
+                ),
+            )
+
+    def _add_rule(self) -> None:
+        rule = Rule(name=f"规则 {len(self.rules) + 1}", image_path="", key="")
+        self.rules.append(rule)
+        self._refresh_tree()
+        last = self._tree.get_children()[-1]
+        self._tree.selection_set(last)
+        self._tree.see(last)
+        self._on_select(None)
+
+    def _remove_rule(self) -> None:
+        sel = self._tree.selection()
+        if not sel:
+            return
+        idx = self._tree.index(sel[0])
+        del self.rules[idx]
+        self._sel_idx = None
+        self._refresh_tree()
+        self._clear_settings()
+        self._save_rules()
+
+    def _on_select(self, _event) -> None:
+        sel = self._tree.selection()
+        if not sel:
+            return
+        idx = self._tree.index(sel[0])
+        if idx >= len(self.rules):
+            return
+        self._sel_idx = idx
+        r = self.rules[idx]
+        self._var_name.set(r.name)
+        self._var_image.set(r.image_path)
+        self._var_key.set(r.key)
+        self._var_threshold.set(r.threshold)
+        self._lbl_thr.config(text=f"{r.threshold:.2f}")
+        self._var_cooldown.set(r.cooldown)
+        self._var_enabled.set(r.enabled)
+        self._update_preview(r.image_path)
+
+    def _apply_changes(self) -> None:
+        if self._sel_idx is None:
+            messagebox.showinfo("提示", "请先在列表中选择一条规则。")
+            return
+        r = self.rules[self._sel_idx]
+        name = self._var_name.get().strip()
+        r.name = name if name else r.name
+        r.image_path = self._var_image.get().strip()
+        r.key = self._var_key.get().strip()
+        r.threshold = round(max(0.0, min(1.0, self._var_threshold.get())), 3)
+        try:
+            r.cooldown = max(0.0, float(self._var_cooldown.get()))
+        except (ValueError, tk.TclError):
+            pass
+        r.enabled = self._var_enabled.get()
+        self._refresh_tree()
+        self._save_rules()
+        self._append_log(f"规则 '{r.name}' 已保存。")
+
+    def _browse_image(self) -> None:
+        path = filedialog.askopenfilename(
+            title="选择模板图片",
+            filetypes=[
+                ("图片文件", "*.png *.jpg *.jpeg *.bmp *.tiff"),
+                ("所有文件", "*.*"),
+            ],
+        )
+        if path:
+            self._var_image.set(path)
+            self._update_preview(path)
+
+    def _update_preview(self, path: str) -> None:
+        if not path or not os.path.isfile(path):
+            self._lbl_preview.config(image="", text="未选择图片")
+            self._lbl_preview.image = None  # type: ignore[attr-defined]
+            return
+        try:
+            img = Image.open(path)
+            img.thumbnail((int(220 * self._scale), int(90 * self._scale)))
+            photo = ImageTk.PhotoImage(img)
+            self._lbl_preview.config(image=photo, text="")
+            self._lbl_preview.image = photo  # type: ignore[attr-defined]  # prevent GC
+        except Exception:  # noqa: BLE001
+            self._lbl_preview.config(image="", text="预览失败")
+            self._lbl_preview.image = None  # type: ignore[attr-defined]
+
+    def _clear_settings(self) -> None:
+        for var in (self._var_name, self._var_image, self._var_key):
+            var.set("")
+        self._var_threshold.set(0.85)
+        self._lbl_thr.config(text="0.85")
+        self._var_cooldown.set(1.0)
+        self._var_enabled.set(True)
+        self._lbl_preview.config(image="", text="未选择图片")
+        self._lbl_preview.image = None  # type: ignore[attr-defined]
+
+    # ── Scanner control ───────────────────────────────────────────────────────
+    def _start(self) -> None:
+        if self.scanner and self.scanner.is_alive():
+            return
+
+        active = [
+            r for r in self.rules if r.enabled and r.image_path and r.key
+        ]
+        if not active:
+            messagebox.showwarning(
+                "无可用规则",
+                "请至少添加一条已启用、且配置了图片和按键的规则。",
+            )
+            return
+
+        bad_keys = [r.name for r in active if parse_key(r.key) is None]
+        if bad_keys:
+            messagebox.showwarning(
+                "按键无效",
+                f"以下规则的按键无法识别，请修正后再开始：\n{', '.join(bad_keys)}",
+            )
+            return
+
+        self.scanner = Scanner(
+            rules=self.rules,
+            interval_ms=self._var_interval.get(),
+            monitor_idx=self._get_monitor_idx(),
+            log_q=self.log_q,
+        )
+        self.scanner.start()
+        self._btn_start.config(state=tk.DISABLED)
+        self._btn_stop.config(state=tk.NORMAL)
+        self._var_status.set("● 运行中")
+
+    def _stop(self) -> None:
+        if self.scanner:
+            self.scanner.stop()
+            self.scanner = None
+        self._btn_start.config(state=tk.NORMAL)
+        self._btn_stop.config(state=tk.DISABLED)
+        self._var_status.set("● 已停止")
+
+    # ── Log ───────────────────────────────────────────────────────────────────
+    def _poll_log(self) -> None:
+        try:
+            while True:
+                self._append_log(self.log_q.get_nowait())
+        except queue.Empty:
+            pass
+        self.root.after(100, self._poll_log)
+
+    def _append_log(self, msg: str) -> None:
+        self._log_txt.config(state=tk.NORMAL)
+        self._log_txt.insert(tk.END, msg + "\n")
+        self._log_txt.see(tk.END)
+        self._log_txt.config(state=tk.DISABLED)
+
+    def _clear_log(self) -> None:
+        self._log_txt.config(state=tk.NORMAL)
+        self._log_txt.delete("1.0", tk.END)
+        self._log_txt.config(state=tk.DISABLED)
+
+    # ── Persistence ───────────────────────────────────────────────────────────
+    def _save_rules(self) -> None:
+        try:
+            with open(_CONFIG_PATH, "w", encoding="utf-8") as f:
+                json.dump([r.to_dict() for r in self.rules], f, indent=2, ensure_ascii=False)
+        except OSError as exc:
+            messagebox.showerror("保存失败", str(exc))
+
+    def _load_rules(self) -> None:
+        if not os.path.isfile(_CONFIG_PATH):
+            return
+        try:
+            with open(_CONFIG_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            self.rules = [Rule.from_dict(d) for d in data]
+            self._refresh_tree()
+        except (OSError, json.JSONDecodeError) as exc:
+            messagebox.showerror("加载失败", str(exc))
+
+    # ── Close ─────────────────────────────────────────────────────────────────
+    def _on_close(self) -> None:
+        self._stop()
+        self._save_rules()
+        self.root.destroy()
+
+
+# ── DPI awareness ────────────────────────────────────────────────────────────
+def _enable_dpi_awareness() -> None:
+    """Declare per-monitor DPI awareness so Windows reports the true DPI."""
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # Per Monitor DPI Aware (Win 8.1+)
+    except (AttributeError, OSError):
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()   # Fallback (Win Vista+)
+        except (AttributeError, OSError):
+            pass
+
+
+def _get_dpi_scale() -> float:
+    """Return DPI scale factor relative to 96-DPI baseline.
+
+    Uses the GDI device context on Windows so the value is correct even before
+    the Tk window is mapped to a physical monitor (winfo_fpixels is unreliable
+    at that early stage under Per Monitor DPI Awareness).
+    """
+    if sys.platform != "win32":
+        return 1.0
+    try:
+        _LOGPIXELSX = 88
+        dc = ctypes.windll.user32.GetDC(0)
+        dpi = ctypes.windll.gdi32.GetDeviceCaps(dc, _LOGPIXELSX)
+        ctypes.windll.user32.ReleaseDC(0, dc)
+        return dpi / 96.0
+    except (AttributeError, OSError):
+        return 1.0
+
+
+# ── Entry point ───────────────────────────────────────────────────────────────
+def main() -> None:
+    _enable_dpi_awareness()
+    root = tk.Tk()
+    scale = _get_dpi_scale()
+    # Tkinter's baseline is 72 DPI; scale * 96 gives the true screen DPI.
+    root.tk.call('tk', 'scaling', scale * 96.0 / 72.0)
+    App(root, scale)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
