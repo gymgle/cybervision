@@ -102,7 +102,15 @@ def parse_mouse(key_str: str):
 
 
 # ── Config paths ─────────────────────────────────────────────────────────────
-_APP_DIR = os.path.dirname(os.path.abspath(__file__))
+# When running as a PyInstaller --onefile bundle:
+#   sys.executable  → path to the .exe (used for settings / profiles next to the exe)
+#   sys._MEIPASS    → temp dir where bundled data files are extracted (used for icon)
+if getattr(sys, "frozen", False):
+    _APP_DIR = os.path.dirname(os.path.abspath(sys.executable))
+    _ICON_PATH = os.path.join(sys._MEIPASS, "icon.ico")  # type: ignore[attr-defined]
+else:
+    _APP_DIR = os.path.dirname(os.path.abspath(__file__))
+    _ICON_PATH = os.path.join(_APP_DIR, "icon.ico")
 _SETTINGS_PATH = os.path.join(_APP_DIR, "settings.json")  # active profile pointer
 _PROFILES_DIR = os.path.join(_APP_DIR, "profiles")        # managed profile library
 
@@ -250,6 +258,7 @@ class App:
     def __init__(self, root: tk.Tk, scale: float = 1.0) -> None:
         self.root = root
         self.root.title("Auto Player")
+        self._set_icon(self.root)
         # Scale factor relative to a 96-DPI baseline (e.g. 2.0 on a 192-DPI display).
         self._scale: float = scale
         self.root.minsize(int(900 * self._scale), int(600 * self._scale))
@@ -665,6 +674,7 @@ class App:
         dlg.resizable(False, False)
         dlg.grab_set()
         dlg.focus_set()
+        self._set_icon(dlg)
 
         def _centre() -> None:
             dlg.update_idletasks()
@@ -872,6 +882,7 @@ class App:
         dlg.resizable(False, False)
         dlg.grab_set()
         dlg.focus_set()
+        self._set_icon(dlg)
 
         # Centre dialog over the main window after it is rendered
         def _centre() -> None:
@@ -1074,6 +1085,14 @@ class App:
         self._save_settings()
 
     # ── Profile management ────────────────────────────────────────────────────
+    def _set_icon(self, win: "tk.Wm") -> None:  # type: ignore[name-defined]
+        """Apply icon.ico to a Tk root or Toplevel window."""
+        if os.path.isfile(_ICON_PATH):
+            try:
+                win.iconbitmap(_ICON_PATH)  # type: ignore[attr-defined]
+            except Exception:
+                pass
+
     def _dlg_centre(self, dlg: tk.Toplevel) -> None:
         """Centre *dlg* over the main window after it is rendered."""
         def _do() -> None:
@@ -1091,6 +1110,7 @@ class App:
         dlg.resizable(False, False)
         dlg.grab_set()
         dlg.focus_set()
+        self._set_icon(dlg)
         self._dlg_centre(dlg)
 
         ttk.Label(dlg, text="规则文件名称:", padding=(12, 10, 12, 4)).pack(anchor=tk.W)
@@ -1147,6 +1167,7 @@ class App:
         dlg.resizable(False, False)
         dlg.grab_set()
         dlg.focus_set()
+        self._set_icon(dlg)
         self._dlg_centre(dlg)
 
         ttk.Label(dlg, text="选择要加载的规则文件:", padding=(12, 10, 12, 4)).pack(anchor=tk.W)
@@ -1263,6 +1284,7 @@ class App:
         dlg.resizable(False, False)
         dlg.grab_set()
         dlg.focus_set()
+        self._set_icon(dlg)
         self._dlg_centre(dlg)
 
         ttk.Label(dlg, text="保存为规则文件名称:", padding=(12, 10, 12, 4)).pack(anchor=tk.W)
