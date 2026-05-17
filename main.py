@@ -23,6 +23,8 @@ try:
     from PIL import Image, ImageTk
     from pynput.keyboard import Controller as _KbdCtrl
     from pynput.keyboard import Key
+    from pynput.mouse import Button as _MouseBtn
+    from pynput.mouse import Controller as _MouseCtrl
 except ImportError:
     _dep_map = {
         "numpy": "numpy",
@@ -83,6 +85,20 @@ def parse_key(key_str: str):
     return None
 
 
+# ── Mouse action map ───────────────────────────────────────────────────────────────
+_MOUSE_MAP: Dict[str, "_MouseBtn"] = {
+    "click":         _MouseBtn.left,
+    "left_click":    _MouseBtn.left,
+    "right_click":   _MouseBtn.right,
+    "middle_click":  _MouseBtn.middle,
+}
+
+
+def parse_mouse(key_str: str):
+    """Return a pynput mouse Button if *key_str* is a mouse action, else None."""
+    return _MOUSE_MAP.get(key_str.strip().lower())
+
+
 # ── Config path ───────────────────────────────────────────────────────────────
 _CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rules.json")
 
@@ -93,9 +109,12 @@ class Rule:
     name: str
     image_path: str
     key: str
-    threshold: float = 0.85
+    threshold: float = 0.90
     cooldown: float = 1.0
     enabled: bool = True
+    # Pixel offset from the matched-region centre.  (0, 0) = click centre.
+    click_offset_x: int = 0
+    click_offset_y: int = 0
     last_triggered: float = field(default=0.0, init=False, repr=False, compare=False)
 
     def to_dict(self) -> dict:
@@ -106,6 +125,8 @@ class Rule:
             "threshold": self.threshold,
             "cooldown": self.cooldown,
             "enabled": self.enabled,
+            "click_offset_x": self.click_offset_x,
+            "click_offset_y": self.click_offset_y,
         }
 
     @staticmethod
@@ -114,9 +135,11 @@ class Rule:
             name=str(d.get("name", "")),
             image_path=str(d.get("image_path", "")),
             key=str(d.get("key", "")),
-            threshold=float(d.get("threshold", 0.85)),
+            threshold=float(d.get("threshold", 0.90)),
             cooldown=float(d.get("cooldown", 1.0)),
             enabled=bool(d.get("enabled", True)),
+            click_offset_x=int(d.get("click_offset_x", 0)),
+            click_offset_y=int(d.get("click_offset_y", 0)),
         )
 
 
@@ -138,6 +161,7 @@ class Scanner(threading.Thread):
         self.log_q = log_q
         self._stop_evt = threading.Event()
         self._kbd = _KbdCtrl()
+        self._mouse = _MouseCtrl()
 
     def stop(self) -> None:
         self._stop_evt.set()
@@ -145,10 +169,16 @@ class Scanner(threading.Thread):
     def _log(self, msg: str) -> None:
         self.log_q.put(f"[{time.strftime('%H:%M:%S')}] {msg}")
 
-    def _press(self, key_str: str) -> None:
+    def _trigger(self, key_str: str, cx: int, cy: int) -> None:
+        """Execute *key_str* action. Mouse actions click at screen position (cx, cy)."""
+        btn = parse_mouse(key_str)
+        if btn is not None:
+            self._mouse.position = (cx, cy)
+            self._mouse.click(btn)
+            return
         key = parse_key(key_str)
         if key is None:
-            self._log(f"⚠ 未知按键: '{key_str}'")
+            self._log(f"⚠ 未知动作: '{key_str}'")
             return
         self._kbd.press(key)
         self._kbd.release(key)
@@ -187,13 +217,18 @@ class Scanner(threading.Thread):
                             continue
 
                         res = cv2.matchTemplate(gray, tmpl, cv2.TM_CCOEFF_NORMED)
-                        _, max_val, _, _ = cv2.minMaxLoc(res)
+                        _, max_val, _, max_loc = cv2.minMaxLoc(res)
 
                         if max_val >= rule.threshold:
-                            self._press(rule.key)
+                            # Compute absolute screen coordinates of the match centre
+                            # plus any per-rule offset.
+                            mon = monitors[idx]
+                            cx = mon["left"] + max_loc[0] + tw // 2 + rule.click_offset_x
+                            cy = mon["top"]  + max_loc[1] + th // 2 + rule.click_offset_y
+                            self._trigger(rule.key, cx, cy)
                             rule.last_triggered = time.time()
                             self._log(
-                                f"✓ '{rule.name}': 匹配成功 ({max_val:.3f}) → 按键 '{rule.key}'"
+                                f"✓ '{rule.name}': 匹配成功 ({max_val:.3f}) → '{rule.key}'"
                             )
 
                 except Exception as exc:  # noqa: BLE001
@@ -260,7 +295,7 @@ class App:
         ttk.Separator(bar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6, pady=2)
 
         ttk.Label(bar, text="扫描间隔 (ms):").pack(side=tk.LEFT)
-        self._var_interval = tk.IntVar(value=200)
+        self._var_interval = tk.IntVar(value=1000)
         ttk.Spinbox(
             bar, from_=50, to=9999, textvariable=self._var_interval, width=7
         ).pack(side=tk.LEFT, padx=(2, 10))
@@ -378,7 +413,7 @@ class App:
         )
         ttk.Label(
             g,
-            text="例如: f1  space  a  enter  ctrl",
+            text="例如: f1  space  a  enter  click  right_click",
             foreground="gray",
             font=("TkDefaultFont", 8),
         ).grid(row=3, column=1, sticky=tk.W)
@@ -388,8 +423,8 @@ class App:
         thr_row = ttk.Frame(g)
         thr_row.grid(row=4, column=1, sticky=tk.EW, pady=3)
         thr_row.columnconfigure(0, weight=1)
-        self._var_threshold = tk.DoubleVar(value=0.85)
-        self._lbl_thr = ttk.Label(thr_row, text="0.85", width=5)
+        self._var_threshold = tk.DoubleVar(value=0.90)
+        self._lbl_thr = ttk.Label(thr_row, text="0.90", width=5)
         ttk.Scale(
             thr_row,
             from_=0.50,
@@ -419,8 +454,29 @@ class App:
             row=6, column=1, sticky=tk.W, pady=3
         )
 
+        # Click offset
+        lbl(7, "点击偏移 (px):")
+        offset_row = ttk.Frame(g)
+        offset_row.grid(row=7, column=1, sticky=tk.W, pady=3)
+        self._var_offset_x = tk.IntVar(value=0)
+        self._var_offset_y = tk.IntVar(value=0)
+        ttk.Label(offset_row, text="X:").pack(side=tk.LEFT)
+        ttk.Spinbox(
+            offset_row, from_=-9999, to=9999, textvariable=self._var_offset_x, width=6
+        ).pack(side=tk.LEFT, padx=(2, 8))
+        ttk.Label(offset_row, text="Y:").pack(side=tk.LEFT)
+        ttk.Spinbox(
+            offset_row, from_=-9999, to=9999, textvariable=self._var_offset_y, width=6
+        ).pack(side=tk.LEFT, padx=(2, 0))
+        ttk.Label(
+            g,
+            text="相对模板中心的像素偏移，(0, 0) 即点击中心",
+            foreground="gray",
+            font=("TkDefaultFont", 8),
+        ).grid(row=8, column=1, sticky=tk.W)
+
         ttk.Separator(g, orient=tk.HORIZONTAL).grid(
-            row=7, column=0, columnspan=2, sticky=tk.EW, pady=6
+            row=9, column=0, columnspan=2, sticky=tk.EW, pady=6
         )
 
         # Preview
@@ -431,12 +487,12 @@ class App:
             relief="groove",
         )
         self._lbl_preview.grid(
-            row=8, column=0, columnspan=2, sticky=tk.EW, pady=(0, 6), ipady=30
+            row=10, column=0, columnspan=2, sticky=tk.EW, pady=(0, 6), ipady=30
         )
 
         # Apply button
         ttk.Button(g, text="保存修改", command=self._apply_changes).grid(
-            row=9, column=0, columnspan=2, sticky=tk.EW
+            row=11, column=0, columnspan=2, sticky=tk.EW
         )
 
     # ── Log panel ─────────────────────────────────────────────────────────────
@@ -518,6 +574,8 @@ class App:
         self._lbl_thr.config(text=f"{r.threshold:.2f}")
         self._var_cooldown.set(r.cooldown)
         self._var_enabled.set(r.enabled)
+        self._var_offset_x.set(r.click_offset_x)
+        self._var_offset_y.set(r.click_offset_y)
         self._update_preview(r.image_path)
 
     def _apply_changes(self) -> None:
@@ -535,6 +593,11 @@ class App:
         except (ValueError, tk.TclError):
             pass
         r.enabled = self._var_enabled.get()
+        try:
+            r.click_offset_x = int(self._var_offset_x.get())
+            r.click_offset_y = int(self._var_offset_y.get())
+        except (ValueError, tk.TclError):
+            pass
         self._refresh_tree()
         self._save_rules()
         self._append_log(f"规则 '{r.name}' 已保存。")
@@ -569,10 +632,12 @@ class App:
     def _clear_settings(self) -> None:
         for var in (self._var_name, self._var_image, self._var_key):
             var.set("")
-        self._var_threshold.set(0.85)
-        self._lbl_thr.config(text="0.85")
+        self._var_threshold.set(0.90)
+        self._lbl_thr.config(text="0.90")
         self._var_cooldown.set(1.0)
         self._var_enabled.set(True)
+        self._var_offset_x.set(0)
+        self._var_offset_y.set(0)
         self._lbl_preview.config(image="", text="未选择图片")
         self._lbl_preview.image = None  # type: ignore[attr-defined]
 
@@ -591,7 +656,7 @@ class App:
             )
             return
 
-        bad_keys = [r.name for r in active if parse_key(r.key) is None]
+        bad_keys = [r.name for r in active if parse_key(r.key) is None and parse_mouse(r.key) is None]
         if bad_keys:
             messagebox.showwarning(
                 "按键无效",
