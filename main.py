@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import queue
+import shutil
 import sys
 import threading
 import time
@@ -100,8 +101,10 @@ def parse_mouse(key_str: str):
     return _MOUSE_MAP.get(key_str.strip().lower())
 
 
-# ── Config path ───────────────────────────────────────────────────────────────
-_CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rules.json")
+# ── Config paths ─────────────────────────────────────────────────────────────
+_APP_DIR = os.path.dirname(os.path.abspath(__file__))
+_SETTINGS_PATH = os.path.join(_APP_DIR, "settings.json")  # active profile pointer
+_PROFILES_DIR = os.path.join(_APP_DIR, "profiles")        # managed profile library
 
 
 # ── Data model ────────────────────────────────────────────────────────────────
@@ -259,6 +262,9 @@ class App:
         self.log_q: "queue.Queue[str]" = queue.Queue()
         self._sel_idx: Optional[int] = None
 
+        # Active profile (basename of the .json file in _PROFILES_DIR, or None)
+        self._current_profile: Optional[str] = None
+
         # Global hotkey settings (defaults; overridden by saved config)
         self._start_hotkey: str = "f9"
         self._stop_hotkey: str = "f10"
@@ -278,13 +284,24 @@ class App:
     def _build_menu(self) -> None:
         mb = tk.Menu(self.root)
         fm = tk.Menu(mb, tearoff=False)
-        fm.add_command(label="保存规则", command=self._save_rules, accelerator="Ctrl+S")
-        fm.add_command(label="加载规则", command=self._load_rules)
+        fm.add_command(label="新建规则文件", command=self._new_profile)
+        fm.add_command(label="加载规则文件", command=self._pick_profile)
+        fm.add_command(label="保存规则文件", command=self._save_rules, accelerator="Ctrl+S")
+        fm.add_separator()
+        fm.add_command(label="导入规则文件", command=self._import_rules)
+        fm.add_command(label="导出规则文件", command=self._export_rules)
         fm.add_separator()
         fm.add_command(label="退出", command=self._on_close)
-        mb.add_cascade(label="文件", menu=fm)
+        mb.add_cascade(label="文件管理", menu=fm)
         self.root.config(menu=mb)
         self.root.bind_all("<Control-s>", lambda _: self._save_rules())
+
+    def _update_title(self) -> None:
+        if self._current_profile:
+            name = os.path.splitext(self._current_profile)[0]
+            self.root.title(f"Auto Player - {name}")
+        else:
+            self.root.title("Auto Player")
 
     # ── Toolbar ───────────────────────────────────────────────────────────────
     def _build_toolbar(self) -> None:
@@ -948,6 +965,42 @@ class App:
         self._log_txt.config(state=tk.DISABLED)
 
     # ── Persistence ───────────────────────────────────────────────────────────
+    def _apply_loaded_data(self, data: dict) -> None:
+        """Populate the app state from a parsed rule-file dict (or legacy list)."""
+        if isinstance(data, list):
+            self.rules = [Rule.from_dict(d) for d in data]
+        else:
+            self.rules = [Rule.from_dict(d) for d in data.get("rules", [])]
+            self._start_hotkey = data.get("start_hotkey", self._start_hotkey)
+            self._stop_hotkey = data.get("stop_hotkey", self._stop_hotkey)
+            if hasattr(self, "_var_start_hotkey"):
+                self._var_start_hotkey.set(self._start_hotkey.upper())
+            if hasattr(self, "_var_stop_hotkey"):
+                self._var_stop_hotkey.set(self._stop_hotkey.upper())
+        self._sel_idx = None
+        self._refresh_tree()
+        self._clear_settings()
+        self._update_title()
+
+    def _save_settings(self) -> None:
+        """Persist the active profile name to settings.json."""
+        try:
+            with open(_SETTINGS_PATH, "w", encoding="utf-8") as f:
+                json.dump({"active_profile": self._current_profile or ""}, f,
+                          indent=2, ensure_ascii=False)
+        except OSError:
+            pass  # non-critical
+
+    def _write_empty_profile(self, path: str) -> None:
+        """Write a blank rule-set to *path*."""
+        data = {
+            "rules": [],
+            "start_hotkey": self._start_hotkey,
+            "stop_hotkey": self._stop_hotkey,
+        }
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+
     def _save_rules(self) -> None:
         try:
             data = {
@@ -955,31 +1008,309 @@ class App:
                 "start_hotkey": self._start_hotkey,
                 "stop_hotkey": self._stop_hotkey,
             }
-            with open(_CONFIG_PATH, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2, ensure_ascii=False)
+            if self._current_profile:
+                os.makedirs(_PROFILES_DIR, exist_ok=True)
+                profile_path = os.path.join(_PROFILES_DIR, self._current_profile)
+                with open(profile_path, "w", encoding="utf-8") as f:
+                    json.dump(data, f, indent=2, ensure_ascii=False)
+            self._save_settings()
         except OSError as exc:
             messagebox.showerror("保存失败", str(exc))
 
     def _load_rules(self) -> None:
-        if not os.path.isfile(_CONFIG_PATH):
-            return
-        try:
-            with open(_CONFIG_PATH, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, list):
-                # Legacy format: plain array of rules
-                self.rules = [Rule.from_dict(d) for d in data]
+        """Bootstrap the profiles library and load the last-active profile."""
+        os.makedirs(_PROFILES_DIR, exist_ok=True)
+
+        # 1. Determine which profile was last active
+        active_profile: Optional[str] = None
+        if os.path.isfile(_SETTINGS_PATH):
+            try:
+                with open(_SETTINGS_PATH, "r", encoding="utf-8") as f:
+                    settings = json.load(f)
+                name = settings.get("active_profile", "")
+                if name and os.path.isfile(os.path.join(_PROFILES_DIR, name)):
+                    active_profile = name
+            except (OSError, json.JSONDecodeError):
+                pass
+
+        # 2. Fall back to any existing profile, or create profiles/default.json
+        if not active_profile:
+            existing = sorted(
+                f for f in os.listdir(_PROFILES_DIR) if f.lower().endswith(".json")
+            )
+            if existing:
+                active_profile = existing[0]
             else:
-                self.rules = [Rule.from_dict(d) for d in data.get("rules", [])]
-                self._start_hotkey = data.get("start_hotkey", self._start_hotkey)
-                self._stop_hotkey = data.get("stop_hotkey", self._stop_hotkey)
-                if hasattr(self, "_var_start_hotkey"):
-                    self._var_start_hotkey.set(self._start_hotkey.upper())
-                if hasattr(self, "_var_stop_hotkey"):
-                    self._var_stop_hotkey.set(self._stop_hotkey.upper())
-            self._refresh_tree()
+                active_profile = "default.json"
+                default_path = os.path.join(_PROFILES_DIR, active_profile)
+                try:
+                    self._write_empty_profile(default_path)
+                except OSError as exc:
+                    messagebox.showerror("初始化失败", str(exc))
+                    return
+
+        # 3. Load the chosen profile
+        profile_path = os.path.join(_PROFILES_DIR, active_profile)
+        try:
+            with open(profile_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
         except (OSError, json.JSONDecodeError) as exc:
             messagebox.showerror("加载失败", str(exc))
+            return
+
+        self._current_profile = active_profile
+        if isinstance(data, list):
+            self.rules = [Rule.from_dict(d) for d in data]
+        else:
+            self.rules = [Rule.from_dict(d) for d in data.get("rules", [])]
+            self._start_hotkey = data.get("start_hotkey", self._start_hotkey)
+            self._stop_hotkey = data.get("stop_hotkey", self._stop_hotkey)
+            if hasattr(self, "_var_start_hotkey"):
+                self._var_start_hotkey.set(self._start_hotkey.upper())
+            if hasattr(self, "_var_stop_hotkey"):
+                self._var_stop_hotkey.set(self._stop_hotkey.upper())
+        self._refresh_tree()
+        self._update_title()
+        self._save_settings()
+
+    # ── Profile management ────────────────────────────────────────────────────
+    def _dlg_centre(self, dlg: tk.Toplevel) -> None:
+        """Centre *dlg* over the main window after it is rendered."""
+        def _do() -> None:
+            dlg.update_idletasks()
+            w, h = dlg.winfo_width(), dlg.winfo_height()
+            rx, ry = self.root.winfo_rootx(), self.root.winfo_rooty()
+            rw, rh = self.root.winfo_width(), self.root.winfo_height()
+            dlg.geometry(f"+{rx + (rw - w) // 2}+{ry + (rh - h) // 2}")
+        dlg.after(0, _do)
+
+    def _new_profile(self) -> None:
+        """Prompt for a name and create a new empty rule profile in _PROFILES_DIR."""
+        dlg = tk.Toplevel(self.root)
+        dlg.title("新建规则文件")
+        dlg.resizable(False, False)
+        dlg.grab_set()
+        dlg.focus_set()
+        self._dlg_centre(dlg)
+
+        ttk.Label(dlg, text="规则文件名称:", padding=(12, 10, 12, 4)).pack(anchor=tk.W)
+        name_var = tk.StringVar()
+        entry = ttk.Entry(dlg, textvariable=name_var, width=32)
+        entry.pack(padx=12, pady=(0, 8), fill=tk.X)
+        entry.focus_set()
+
+        def _confirm() -> None:
+            name = name_var.get().strip()
+            if not name:
+                messagebox.showwarning("提示", "请输入文件名称。", parent=dlg)
+                return
+            for ch in r'\/:*?"<>|':
+                name = name.replace(ch, "_")
+            fname = name + ".json"
+            os.makedirs(_PROFILES_DIR, exist_ok=True)
+            path = os.path.join(_PROFILES_DIR, fname)
+            if os.path.isfile(path):
+                if not messagebox.askyesno(
+                    "文件已存在", f'规则文件 "{name}" 已存在，是否覆盖？', parent=dlg
+                ):
+                    return
+            self._current_profile = fname
+            self.rules = []
+            self._sel_idx = None
+            self._refresh_tree()
+            self._clear_settings()
+            self._update_title()
+            self._save_rules()
+            self._append_log(f"已创建新规则文件: {name}")
+            dlg.destroy()
+
+        dlg.bind("<Return>", lambda _: _confirm())
+        btn_row = ttk.Frame(dlg, padding=(12, 4, 12, 12))
+        btn_row.pack()
+        ttk.Button(btn_row, text="创建", command=_confirm, width=8).pack(side=tk.LEFT, padx=4)
+        ttk.Button(btn_row, text="取消", command=dlg.destroy, width=8).pack(side=tk.LEFT, padx=4)
+        dlg.wait_window()
+
+    def _pick_profile(self) -> None:
+        """Show a picker dialog listing all profiles in _PROFILES_DIR."""
+        os.makedirs(_PROFILES_DIR, exist_ok=True)
+        profiles = sorted(f for f in os.listdir(_PROFILES_DIR) if f.lower().endswith(".json"))
+        if not profiles:
+            messagebox.showinfo(
+                "加载规则",
+                '暂无可用的规则文件。\n请先通过"导入规则"导入或"新建规则文件"创建一个规则文件。',
+            )
+            return
+
+        dlg = tk.Toplevel(self.root)
+        dlg.title("选择规则文件")
+        dlg.resizable(False, False)
+        dlg.grab_set()
+        dlg.focus_set()
+        self._dlg_centre(dlg)
+
+        ttk.Label(dlg, text="选择要加载的规则文件:", padding=(12, 10, 12, 4)).pack(anchor=tk.W)
+
+        list_frame = ttk.Frame(dlg, padding=(12, 0, 12, 0))
+        list_frame.pack(fill=tk.BOTH, expand=True)
+        lb = tk.Listbox(list_frame, height=10, width=42, selectmode=tk.SINGLE,
+                        activestyle="dotbox")
+        vsb = ttk.Scrollbar(list_frame, orient=tk.VERTICAL, command=lb.yview)
+        lb.configure(yscrollcommand=vsb.set)
+        vsb.pack(side=tk.RIGHT, fill=tk.Y)
+        lb.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        for p in profiles:
+            lb.insert(tk.END, os.path.splitext(p)[0])
+
+        # Pre-select the currently active profile
+        if self._current_profile in profiles:
+            idx = profiles.index(self._current_profile)
+            lb.selection_set(idx)
+            lb.see(idx)
+
+        def _load() -> None:
+            sel = lb.curselection()
+            if not sel:
+                return
+            fname = profiles[sel[0]]
+            path = os.path.join(_PROFILES_DIR, fname)
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except (OSError, json.JSONDecodeError) as exc:
+                messagebox.showerror("加载失败", str(exc), parent=dlg)
+                return
+            self._current_profile = fname
+            self._apply_loaded_data(data)
+            self._save_rules()  # sync to _CONFIG_PATH
+            self._setup_hotkey_listener()
+            self._append_log(f"已加载规则文件: {os.path.splitext(fname)[0]}")
+            dlg.destroy()
+
+        def _delete() -> None:
+            sel = lb.curselection()
+            if not sel:
+                return
+            fname = profiles[sel[0]]
+            display = os.path.splitext(fname)[0]
+            if not messagebox.askyesno(
+                "删除规则文件",
+                f'确认删除规则文件 "{display}"？\n此操作不可恢复。',
+                parent=dlg,
+            ):
+                return
+            try:
+                os.remove(os.path.join(_PROFILES_DIR, fname))
+            except OSError as exc:
+                messagebox.showerror("删除失败", str(exc), parent=dlg)
+                return
+            if self._current_profile == fname:
+                self._current_profile = None
+                self._update_title()
+            dlg.destroy()
+            self._pick_profile()  # reopen with refreshed list
+
+        lb.bind("<Double-Button-1>", lambda _: _load())
+        btn_row = ttk.Frame(dlg, padding=(12, 8, 12, 12))
+        btn_row.pack()
+        ttk.Button(btn_row, text="加载", command=_load, width=8).pack(side=tk.LEFT, padx=4)
+        ttk.Button(btn_row, text="删除", command=_delete, width=8).pack(side=tk.LEFT, padx=4)
+        ttk.Button(btn_row, text="取消", command=dlg.destroy, width=8).pack(side=tk.LEFT, padx=4)
+        dlg.wait_window()
+
+    def _export_rules(self) -> None:
+        path = filedialog.asksaveasfilename(
+            title="导出规则",
+            defaultextension=".json",
+            filetypes=[("JSON 文件", "*.json"), ("所有文件", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            data = {
+                "rules": [r.to_dict() for r in self.rules],
+                "start_hotkey": self._start_hotkey,
+                "stop_hotkey": self._stop_hotkey,
+            }
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+            self._append_log(f"规则已导出至: {path}")
+        except OSError as exc:
+            messagebox.showerror("导出失败", str(exc))
+
+    def _import_rules(self) -> None:
+        """Copy an external rule file into _PROFILES_DIR, then optionally load it."""
+        src_path = filedialog.askopenfilename(
+            title="选择要导入的规则文件",
+            filetypes=[("JSON 文件", "*.json"), ("所有文件", "*.*")],
+        )
+        if not src_path:
+            return
+        # Validate the file is a parseable rules file before copying
+        try:
+            with open(src_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, json.JSONDecodeError) as exc:
+            messagebox.showerror("导入失败", f"无法读取文件：{exc}")
+            return
+
+        src_stem = os.path.splitext(os.path.basename(src_path))[0]
+
+        # Ask for destination name and load preference
+        dlg = tk.Toplevel(self.root)
+        dlg.title("导入规则文件")
+        dlg.resizable(False, False)
+        dlg.grab_set()
+        dlg.focus_set()
+        self._dlg_centre(dlg)
+
+        ttk.Label(dlg, text="保存为规则文件名称:", padding=(12, 10, 12, 4)).pack(anchor=tk.W)
+        name_var = tk.StringVar(value=src_stem)
+        entry = ttk.Entry(dlg, textvariable=name_var, width=32)
+        entry.pack(padx=12, pady=(0, 6), fill=tk.X)
+        entry.focus_set()
+
+        load_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(dlg, text="导入后立即加载", variable=load_var).pack(
+            padx=12, anchor=tk.W, pady=(0, 8)
+        )
+
+        def _confirm() -> None:
+            name = name_var.get().strip()
+            if not name:
+                messagebox.showwarning("提示", "请输入文件名称。", parent=dlg)
+                return
+            for ch in r'\/:*?"<>|':
+                name = name.replace(ch, "_")
+            fname = name + ".json"
+            os.makedirs(_PROFILES_DIR, exist_ok=True)
+            dest = os.path.join(_PROFILES_DIR, fname)
+            if os.path.isfile(dest):
+                if not messagebox.askyesno(
+                    "文件已存在", f'规则文件 "{name}" 已存在，是否覆盖？', parent=dlg
+                ):
+                    return
+            try:
+                shutil.copy2(src_path, dest)
+            except OSError as exc:
+                messagebox.showerror("导入失败", str(exc), parent=dlg)
+                return
+            self._append_log(f"已导入规则文件: {name}")
+            if load_var.get():
+                self._current_profile = fname
+                self._apply_loaded_data(data)
+                self._save_rules()
+                self._setup_hotkey_listener()
+                self._append_log(f"已加载规则文件: {name}")
+            dlg.destroy()
+
+        dlg.bind("<Return>", lambda _: _confirm())
+        btn_row = ttk.Frame(dlg, padding=(12, 4, 12, 12))
+        btn_row.pack()
+        ttk.Button(btn_row, text="导入", command=_confirm, width=8).pack(side=tk.LEFT, padx=4)
+        ttk.Button(btn_row, text="取消", command=dlg.destroy, width=8).pack(side=tk.LEFT, padx=4)
+        dlg.wait_window()
 
     # ── Close ─────────────────────────────────────────────────────────────────
     def _on_close(self) -> None:
