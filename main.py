@@ -261,7 +261,7 @@ class App:
         self._set_icon(self.root)
         # Scale factor relative to a 96-DPI baseline (e.g. 2.0 on a 192-DPI display).
         self._scale: float = scale
-        self.root.minsize(int(900 * self._scale), int(600 * self._scale))
+        self.root.minsize(int(780 * self._scale), int(500 * self._scale))
         # Treeview row height is a fixed pixel value in the ttk theme and is NOT
         # automatically affected by tk.scaling — set it explicitly.
         ttk.Style().configure("Treeview", rowheight=int(22 * self._scale))
@@ -314,7 +314,7 @@ class App:
 
     # ── Toolbar ───────────────────────────────────────────────────────────────
     def _build_toolbar(self) -> None:
-        bar = ttk.Frame(self.root, padding=(6, 4, 6, 0))
+        bar = ttk.Frame(self.root, padding=(4, 2, 4, 0))
         bar.pack(fill=tk.X)
 
         self._btn_start = ttk.Button(bar, text="▶  开始", command=self._start, width=10)
@@ -390,7 +390,7 @@ class App:
     # ── Main area (paned) ─────────────────────────────────────────────────────
     def _build_main(self) -> None:
         pw = ttk.PanedWindow(self.root, orient=tk.HORIZONTAL)
-        pw.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
+        pw.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
 
         lf = ttk.LabelFrame(pw, text="规则列表", padding=4)
         pw.add(lf, weight=3)
@@ -403,7 +403,7 @@ class App:
     # ── Rules panel ───────────────────────────────────────────────────────────
     def _build_rules_panel(self, parent: ttk.LabelFrame) -> None:
         btn_row = ttk.Frame(parent)
-        btn_row.pack(fill=tk.X, pady=(0, 4))
+        btn_row.pack(fill=tk.X, pady=(0, 2))
         ttk.Button(btn_row, text="＋ 添加", command=self._add_rule).pack(
             side=tk.LEFT, padx=(0, 4)
         )
@@ -439,20 +439,20 @@ class App:
 
         def lbl(row: int, text: str) -> None:
             ttk.Label(g, text=text).grid(
-                row=row, column=0, sticky=tk.W, pady=3, padx=(0, 8)
+                row=row, column=0, sticky=tk.W, pady=2, padx=(0, 6)
             )
 
         # Name
         lbl(0, "规则名称:")
         self._var_name = tk.StringVar()
         ttk.Entry(g, textvariable=self._var_name).grid(
-            row=0, column=1, sticky=tk.EW, pady=3
+            row=0, column=1, sticky=tk.EW, pady=2
         )
 
         # Image path
         lbl(1, "模板图片:")
         img_row = ttk.Frame(g)
-        img_row.grid(row=1, column=1, sticky=tk.EW, pady=3)
+        img_row.grid(row=1, column=1, sticky=tk.EW, pady=2)
         img_row.columnconfigure(0, weight=1)
         self._var_image = tk.StringVar()
         ttk.Entry(img_row, textvariable=self._var_image).grid(
@@ -466,7 +466,7 @@ class App:
         lbl(2, "触发按键:")
         self._var_key = tk.StringVar()
         key_row = ttk.Frame(g)
-        key_row.grid(row=2, column=1, sticky=tk.EW, pady=3)
+        key_row.grid(row=2, column=1, sticky=tk.EW, pady=2)
         key_row.columnconfigure(0, weight=1)
         ttk.Label(
             key_row, textvariable=self._var_key,
@@ -486,7 +486,7 @@ class App:
         # Threshold
         lbl(4, "匹配阈值:")
         thr_row = ttk.Frame(g)
-        thr_row.grid(row=4, column=1, sticky=tk.EW, pady=3)
+        thr_row.grid(row=4, column=1, sticky=tk.EW, pady=2)
         thr_row.columnconfigure(0, weight=1)
         self._var_threshold = tk.DoubleVar(value=0.90)
         self._lbl_thr = ttk.Label(thr_row, text="0.90", width=5)
@@ -511,18 +511,18 @@ class App:
             textvariable=self._var_cooldown,
             width=8,
             format="%.1f",
-        ).grid(row=5, column=1, sticky=tk.W, pady=3)
+        ).grid(row=5, column=1, sticky=tk.W, pady=2)
 
         # Enabled
         self._var_enabled = tk.BooleanVar(value=True)
         ttk.Checkbutton(g, text="启用此规则", variable=self._var_enabled).grid(
-            row=6, column=1, sticky=tk.W, pady=3
+            row=6, column=1, sticky=tk.W, pady=2
         )
 
         # Click offset
         lbl(7, "点击偏移 (px):")
         offset_row = ttk.Frame(g)
-        offset_row.grid(row=7, column=1, sticky=tk.W, pady=3)
+        offset_row.grid(row=7, column=1, sticky=tk.W, pady=2)
         self._var_offset_x = tk.IntVar(value=0)
         self._var_offset_y = tk.IntVar(value=0)
         ttk.Label(offset_row, text="X:").pack(side=tk.LEFT)
@@ -552,7 +552,7 @@ class App:
             relief="groove",
         )
         self._lbl_preview.grid(
-            row=10, column=0, columnspan=2, sticky=tk.EW, pady=(0, 6), ipady=30
+            row=10, column=0, columnspan=2, sticky=tk.EW, pady=(0, 4), ipady=20
         )
 
         # Apply button
@@ -562,8 +562,8 @@ class App:
 
     # ── Log panel ─────────────────────────────────────────────────────────────
     def _build_log(self) -> None:
-        lf = ttk.LabelFrame(self.root, text="运行日志", padding=4)
-        lf.pack(fill=tk.BOTH, padx=6, pady=(0, 6))
+        lf = ttk.LabelFrame(self.root, text="运行日志", padding=2)
+        lf.pack(fill=tk.BOTH, padx=4, pady=(0, 4))
 
         ttk.Button(lf, text="清除", command=self._clear_log).pack(
             anchor=tk.W, pady=(0, 2)
@@ -574,7 +574,7 @@ class App:
 
         self._log_txt = tk.Text(
             log_frame,
-            height=8,
+            height=6,
             state=tk.DISABLED,
             wrap=tk.WORD,
             bg="#1e1e1e",
