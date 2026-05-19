@@ -253,6 +253,105 @@ class Scanner(threading.Thread):
         self._log("扫描已停止")
 
 
+# ── Translations ─────────────────────────────────────────────────────────────
+_TRANSLATIONS: Dict[str, Dict[str, str]] = {
+    "zh": {
+        "menu_file": "文件",
+        "menu_new_profile": "新建规则文件",
+        "menu_load_profile": "加载规则文件",
+        "menu_save_profile": "保存规则文件",
+        "menu_import_profile": "导入规则文件",
+        "menu_export_profile": "导出规则文件",
+        "menu_exit": "退出",
+        "menu_language": "语言",
+        "lang_zh": "中文",
+        "lang_en": "English",
+        "btn_start": "▶  开始",
+        "btn_stop": "■  停止",
+        "lbl_interval": "扫描间隔 (ms):",
+        "lbl_monitor": "显示器:",
+        "lbl_start_key": "启动键:",
+        "lbl_stop_key": "停止键:",
+        "btn_set": "设置",
+        "status_ready": "● 就绪",
+        "status_running": "● 运行中",
+        "status_stopped": "● 已停止",
+        "frame_rules": "规则列表",
+        "frame_config": "规则配置",
+        "btn_add": "＋ 添加",
+        "btn_remove": "－ 删除",
+        "col_name": "规则名称",
+        "col_key": "按键",
+        "col_threshold": "阈值",
+        "col_cooldown": "冷却",
+        "col_status": "状态",
+        "lbl_rule_name": "规则名称:",
+        "lbl_template": "模板图片:",
+        "lbl_trigger_key": "触发按键:",
+        "hint_key": "支持键盘按键或鼠标动作",
+        "lbl_threshold": "匹配阈值:",
+        "lbl_cooldown": "冷却时间 (s):",
+        "chk_enable": "启用此规则",
+        "lbl_offset": "点击偏移 (px):",
+        "hint_offset": "相对模板中心的像素偏移，(0, 0) 即点击中心",
+        "no_image": "未选择图片",
+        "btn_apply": "保存修改",
+        "frame_log": "运行日志",
+        "btn_clear": "清除",
+        "monitor_all": "全部屏幕",
+        "monitor_n": "显示器 {}",
+        "preview_fail": "预览失败",
+    },
+    "en": {
+        "menu_file": "File",
+        "menu_new_profile": "New Profile",
+        "menu_load_profile": "Load Profile",
+        "menu_save_profile": "Save Profile",
+        "menu_import_profile": "Import Profile",
+        "menu_export_profile": "Export Profile",
+        "menu_exit": "Exit",
+        "menu_language": "Language",
+        "lang_zh": "中文",
+        "lang_en": "English",
+        "btn_start": "▶  Start",
+        "btn_stop": "■  Stop",
+        "lbl_interval": "Interval (ms):",
+        "lbl_monitor": "Monitor:",
+        "lbl_start_key": "Start Key:",
+        "lbl_stop_key": "Stop Key:",
+        "btn_set": "Set",
+        "status_ready": "● Ready",
+        "status_running": "● Running",
+        "status_stopped": "● Stopped",
+        "frame_rules": "Rules",
+        "frame_config": "Rule Config",
+        "btn_add": "+ Add",
+        "btn_remove": "- Remove",
+        "col_name": "Rule Name",
+        "col_key": "Key",
+        "col_threshold": "Threshold",
+        "col_cooldown": "Cooldown",
+        "col_status": "Status",
+        "lbl_rule_name": "Rule Name:",
+        "lbl_template": "Template:",
+        "lbl_trigger_key": "Trigger Key:",
+        "hint_key": "Keyboard key or mouse action",
+        "lbl_threshold": "Threshold:",
+        "lbl_cooldown": "Cooldown (s):",
+        "chk_enable": "Enable Rule",
+        "lbl_offset": "Click Offset (px):",
+        "hint_offset": "Pixel offset from template center, (0, 0) = center",
+        "no_image": "No image selected",
+        "btn_apply": "Apply Changes",
+        "frame_log": "Log",
+        "btn_clear": "Clear",
+        "monitor_all": "All Screens",
+        "monitor_n": "Monitor {}",
+        "preview_fail": "Preview failed",
+    },
+}
+
+
 # ── GUI application ───────────────────────────────────────────────────────────
 class App:
     def __init__(self, root: tk.Tk, scale: float = 1.0) -> None:
@@ -279,6 +378,9 @@ class App:
         self._stop_hotkey: str = "f10"
         self._hotkey_listener: "Optional[_GlobalHotKeys]" = None
 
+        self._lang: str = self._read_lang_setting()
+        self._status_key: str = "status_ready"
+
         self._build_menu()
         self._build_toolbar()
         self._build_main()
@@ -292,16 +394,30 @@ class App:
     # ── Menu ──────────────────────────────────────────────────────────────────
     def _build_menu(self) -> None:
         mb = tk.Menu(self.root)
+        self._menu_bar = mb
         fm = tk.Menu(mb, tearoff=False)
-        fm.add_command(label="新建规则文件", command=self._new_profile)
-        fm.add_command(label="加载规则文件", command=self._pick_profile)
-        fm.add_command(label="保存规则文件", command=self._save_rules, accelerator="Ctrl+S")
+        self._menu_file = fm
+        fm.add_command(label=self._t("menu_new_profile"), command=self._new_profile)
+        fm.add_command(label=self._t("menu_load_profile"), command=self._pick_profile)
+        fm.add_command(label=self._t("menu_save_profile"), command=self._save_rules, accelerator="Ctrl+S")
         fm.add_separator()
-        fm.add_command(label="导入规则文件", command=self._import_rules)
-        fm.add_command(label="导出规则文件", command=self._export_rules)
+        fm.add_command(label=self._t("menu_import_profile"), command=self._import_rules)
+        fm.add_command(label=self._t("menu_export_profile"), command=self._export_rules)
         fm.add_separator()
-        fm.add_command(label="退出", command=self._on_close)
-        mb.add_cascade(label="文件管理", menu=fm)
+        fm.add_command(label=self._t("menu_exit"), command=self._on_close)
+        mb.add_cascade(label=self._t("menu_file"), menu=fm)
+
+        lm = tk.Menu(mb, tearoff=False)
+        self._menu_lang = lm
+        self._lang_var = tk.StringVar(value=self._lang)
+        lm.add_radiobutton(label=self._t("lang_zh"), value="zh",
+                           variable=self._lang_var,
+                           command=lambda: self._set_lang("zh"))
+        lm.add_radiobutton(label=self._t("lang_en"), value="en",
+                           variable=self._lang_var,
+                           command=lambda: self._set_lang("en"))
+        mb.add_cascade(label=self._t("menu_language"), menu=lm)
+
         self.root.config(menu=mb)
         self.root.bind_all("<Control-s>", lambda _: self._save_rules())
 
@@ -312,28 +428,123 @@ class App:
         else:
             self.root.title("Auto Player")
 
+    # ── Language helpers ──────────────────────────────────────────────────────
+    def _t(self, key: str) -> str:
+        """Return the translated string for *key* in the current language."""
+        return _TRANSLATIONS[self._lang][key]
+
+    def _read_lang_setting(self) -> str:
+        """Read the saved language from settings.json (default: 'zh')."""
+        try:
+            if os.path.isfile(_SETTINGS_PATH):
+                with open(_SETTINGS_PATH, "r", encoding="utf-8") as f:
+                    s = json.load(f)
+                lang = s.get("language", "zh")
+                if lang in _TRANSLATIONS:
+                    return lang
+        except (OSError, json.JSONDecodeError):
+            pass
+        return "zh"
+
+    def _set_lang(self, lang: str) -> None:
+        """Switch the UI language and persist the preference."""
+        if lang == self._lang:
+            return
+        self._lang = lang
+        if hasattr(self, "_lang_var"):
+            self._lang_var.set(lang)
+        self._apply_lang()
+        self._save_settings()
+
+    def _apply_lang(self) -> None:
+        """Update all persistent UI widget text to the current language."""
+        # Rebuild file menu entries (entryconfigure -label is unreliable on Windows)
+        self._menu_file.delete(0, tk.END)
+        self._menu_file.add_command(label=self._t("menu_new_profile"), command=self._new_profile)
+        self._menu_file.add_command(label=self._t("menu_load_profile"), command=self._pick_profile)
+        self._menu_file.add_command(label=self._t("menu_save_profile"), command=self._save_rules, accelerator="Ctrl+S")
+        self._menu_file.add_separator()
+        self._menu_file.add_command(label=self._t("menu_import_profile"), command=self._import_rules)
+        self._menu_file.add_command(label=self._t("menu_export_profile"), command=self._export_rules)
+        self._menu_file.add_separator()
+        self._menu_file.add_command(label=self._t("menu_exit"), command=self._on_close)
+        # Rebuild menu bar cascades to update their labels
+        self._menu_bar.delete(0, tk.END)
+        self._menu_bar.add_cascade(label=self._t("menu_file"), menu=self._menu_file)
+        self._menu_bar.add_cascade(label=self._t("menu_language"), menu=self._menu_lang)
+
+        # Toolbar
+        self._btn_start.config(text=self._t("btn_start"))
+        self._btn_stop.config(text=self._t("btn_stop"))
+        self._lbl_interval.config(text=self._t("lbl_interval"))
+        self._lbl_monitor.config(text=self._t("lbl_monitor"))
+        self._lbl_start_key.config(text=self._t("lbl_start_key"))
+        self._btn_set_start.config(text=self._t("btn_set"))
+        self._lbl_stop_key.config(text=self._t("lbl_stop_key"))
+        self._btn_set_stop.config(text=self._t("btn_set"))
+        self._var_status.set(self._t(self._status_key))
+
+        # LabelFrames
+        self._lf_rules.config(text=self._t("frame_rules"))
+        self._lf_config.config(text=self._t("frame_config"))
+        self._lf_log.config(text=self._t("frame_log"))
+
+        # Rules panel
+        self._btn_add.config(text=self._t("btn_add"))
+        self._btn_remove.config(text=self._t("btn_remove"))
+        for col, key in zip(
+            ("name", "key", "threshold", "cooldown", "status"),
+            ("col_name", "col_key", "col_threshold", "col_cooldown", "col_status"),
+        ):
+            self._tree.heading(col, text=self._t(key))
+
+        # Settings panel
+        for key, widget in self._settings_row_labels.items():
+            widget.config(text=self._t(key))
+        self._btn_set_key.config(text=self._t("btn_set"))
+        self._lbl_hint_key.config(text=self._t("hint_key"))
+        self._lbl_hint_offset.config(text=self._t("hint_offset"))
+        self._chk_enabled.config(text=self._t("chk_enable"))
+        self._btn_apply.config(text=self._t("btn_apply"))
+
+        # Preview label — update placeholder text if no image is loaded
+        if getattr(self._lbl_preview, "image", None) is None:
+            cur = self._lbl_preview.cget("text")
+            for key in ("no_image", "preview_fail"):
+                if any(cur == _TRANSLATIONS[lng][key] for lng in _TRANSLATIONS):
+                    self._lbl_preview.config(text=self._t(key))
+                    break
+
+        # Log panel
+        self._btn_clear_log.config(text=self._t("btn_clear"))
+
+        # Monitor combobox — repopulate with translated values, preserving selection
+        self._populate_monitors()
+
     # ── Toolbar ───────────────────────────────────────────────────────────────
     def _build_toolbar(self) -> None:
         bar = ttk.Frame(self.root, padding=(4, 2, 4, 0))
         bar.pack(fill=tk.X)
 
-        self._btn_start = ttk.Button(bar, text="▶  开始", command=self._start, width=10)
+        self._btn_start = ttk.Button(bar, text=self._t("btn_start"), command=self._start, width=10)
         self._btn_start.pack(side=tk.LEFT, padx=(0, 2))
 
         self._btn_stop = ttk.Button(
-            bar, text="■  停止", command=self._stop, width=10, state=tk.DISABLED
+            bar, text=self._t("btn_stop"), command=self._stop, width=10, state=tk.DISABLED
         )
         self._btn_stop.pack(side=tk.LEFT, padx=(0, 10))
 
         ttk.Separator(bar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6, pady=2)
 
-        ttk.Label(bar, text="扫描间隔 (ms):").pack(side=tk.LEFT)
+        self._lbl_interval = ttk.Label(bar, text=self._t("lbl_interval"))
+        self._lbl_interval.pack(side=tk.LEFT)
         self._var_interval = tk.IntVar(value=1000)
         ttk.Spinbox(
             bar, from_=50, to=9999, textvariable=self._var_interval, width=7
         ).pack(side=tk.LEFT, padx=(2, 10))
 
-        ttk.Label(bar, text="显示器:").pack(side=tk.LEFT)
+        self._lbl_monitor = ttk.Label(bar, text=self._t("lbl_monitor"))
+        self._lbl_monitor.pack(side=tk.LEFT)
         self._var_monitor = tk.StringVar()
         self._cb_monitor = ttk.Combobox(
             bar, textvariable=self._var_monitor, width=12, state="readonly"
@@ -343,44 +554,57 @@ class App:
 
         ttk.Separator(bar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=6, pady=2)
 
-        ttk.Label(bar, text="启动键:").pack(side=tk.LEFT, padx=(0, 2))
+        self._lbl_start_key = ttk.Label(bar, text=self._t("lbl_start_key"))
+        self._lbl_start_key.pack(side=tk.LEFT, padx=(0, 2))
         self._var_start_hotkey = tk.StringVar(value=self._start_hotkey.upper())
         ttk.Label(
             bar, textvariable=self._var_start_hotkey, width=6,
             relief="sunken", anchor=tk.CENTER,
         ).pack(side=tk.LEFT)
-        ttk.Button(
-            bar, text="设置", width=4,
+        self._btn_set_start = ttk.Button(
+            bar, text=self._t("btn_set"), width=4,
             command=lambda: self._configure_hotkey("start"),
-        ).pack(side=tk.LEFT, padx=(2, 8))
+        )
+        self._btn_set_start.pack(side=tk.LEFT, padx=(2, 8))
 
-        ttk.Label(bar, text="停止键:").pack(side=tk.LEFT, padx=(0, 2))
+        self._lbl_stop_key = ttk.Label(bar, text=self._t("lbl_stop_key"))
+        self._lbl_stop_key.pack(side=tk.LEFT, padx=(0, 2))
         self._var_stop_hotkey = tk.StringVar(value=self._stop_hotkey.upper())
         ttk.Label(
             bar, textvariable=self._var_stop_hotkey, width=6,
             relief="sunken", anchor=tk.CENTER,
         ).pack(side=tk.LEFT)
-        ttk.Button(
-            bar, text="设置", width=4,
+        self._btn_set_stop = ttk.Button(
+            bar, text=self._t("btn_set"), width=4,
             command=lambda: self._configure_hotkey("stop"),
-        ).pack(side=tk.LEFT, padx=(2, 0))
+        )
+        self._btn_set_stop.pack(side=tk.LEFT, padx=(2, 0))
 
-        self._var_status = tk.StringVar(value="● 就绪")
+        self._var_status = tk.StringVar(value=self._t("status_ready"))
         ttk.Label(bar, textvariable=self._var_status).pack(side=tk.RIGHT, padx=8)
 
     def _populate_monitors(self) -> None:
+        # Preserve current selection when repopulating (e.g., on language change)
+        cur_idx = -1
+        try:
+            cur_idx = self._cb_monitor.current()
+        except Exception:  # noqa: BLE001
+            pass
         try:
             with mss.MSS() as sct:
                 n = len(sct.monitors) - 1
-                values = ["全部屏幕"] + [f"显示器 {i}" for i in range(1, n + 1)]
+                values = [self._t("monitor_all")] + [
+                    self._t("monitor_n").format(i) for i in range(1, n + 1)
+                ]
         except Exception:  # noqa: BLE001
-            values = ["显示器 1"]
+            values = [self._t("monitor_n").format(1)]
         self._cb_monitor["values"] = values
-        self._cb_monitor.current(min(1, len(values) - 1))
+        restore = cur_idx if 0 <= cur_idx < len(values) else min(1, len(values) - 1)
+        self._cb_monitor.current(restore)
 
     def _get_monitor_idx(self) -> int:
         val = self._var_monitor.get()
-        if val.startswith("全部"):
+        if val == self._t("monitor_all"):
             return 0
         try:
             return int(val.split()[-1])
@@ -392,25 +616,28 @@ class App:
         pw = ttk.PanedWindow(self.root, orient=tk.HORIZONTAL)
         pw.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
 
-        lf = ttk.LabelFrame(pw, text="规则列表", padding=4)
-        pw.add(lf, weight=3)
-        self._build_rules_panel(lf)
+        self._lf_rules = ttk.LabelFrame(pw, text=self._t("frame_rules"), padding=4)
+        pw.add(self._lf_rules, weight=3)
+        self._build_rules_panel(self._lf_rules)
 
-        rf = ttk.LabelFrame(pw, text="规则配置", padding=8)
-        pw.add(rf, weight=2)
-        self._build_settings_panel(rf)
+        self._lf_config = ttk.LabelFrame(pw, text=self._t("frame_config"), padding=8)
+        pw.add(self._lf_config, weight=2)
+        self._build_settings_panel(self._lf_config)
 
     # ── Rules panel ───────────────────────────────────────────────────────────
     def _build_rules_panel(self, parent: ttk.LabelFrame) -> None:
         btn_row = ttk.Frame(parent)
         btn_row.pack(fill=tk.X, pady=(0, 2))
-        ttk.Button(btn_row, text="＋ 添加", command=self._add_rule).pack(
-            side=tk.LEFT, padx=(0, 4)
-        )
-        ttk.Button(btn_row, text="－ 删除", command=self._remove_rule).pack(side=tk.LEFT)
+        self._btn_add = ttk.Button(btn_row, text=self._t("btn_add"), command=self._add_rule)
+        self._btn_add.pack(side=tk.LEFT, padx=(0, 4))
+        self._btn_remove = ttk.Button(btn_row, text=self._t("btn_remove"), command=self._remove_rule)
+        self._btn_remove.pack(side=tk.LEFT)
 
         cols = ("name", "key", "threshold", "cooldown", "status")
-        headers = ("规则名称", "按键", "阈值", "冷却", "状态")
+        headers = (
+            self._t("col_name"), self._t("col_key"), self._t("col_threshold"),
+            self._t("col_cooldown"), self._t("col_status"),
+        )
         widths = tuple(int(w * self._scale) for w in (150, 70, 70, 70, 55))
 
         frame = ttk.Frame(parent)
@@ -437,20 +664,22 @@ class App:
         g.pack(fill=tk.BOTH, expand=True)
         g.columnconfigure(1, weight=1)
 
-        def lbl(row: int, text: str) -> None:
-            ttk.Label(g, text=text).grid(
-                row=row, column=0, sticky=tk.W, pady=2, padx=(0, 6)
-            )
+        self._settings_row_labels: Dict[str, ttk.Label] = {}
+
+        def lbl(row: int, key: str) -> None:
+            w = ttk.Label(g, text=self._t(key))
+            w.grid(row=row, column=0, sticky=tk.W, pady=2, padx=(0, 6))
+            self._settings_row_labels[key] = w
 
         # Name
-        lbl(0, "规则名称:")
+        lbl(0, "lbl_rule_name")
         self._var_name = tk.StringVar()
         ttk.Entry(g, textvariable=self._var_name).grid(
             row=0, column=1, sticky=tk.EW, pady=2
         )
 
         # Image path
-        lbl(1, "模板图片:")
+        lbl(1, "lbl_template")
         img_row = ttk.Frame(g)
         img_row.grid(row=1, column=1, sticky=tk.EW, pady=2)
         img_row.columnconfigure(0, weight=1)
@@ -463,7 +692,7 @@ class App:
         )
 
         # Key
-        lbl(2, "触发按键:")
+        lbl(2, "lbl_trigger_key")
         self._var_key = tk.StringVar()
         key_row = ttk.Frame(g)
         key_row.grid(row=2, column=1, sticky=tk.EW, pady=2)
@@ -472,19 +701,21 @@ class App:
             key_row, textvariable=self._var_key,
             relief="sunken", anchor=tk.W, padding=(4, 2),
         ).grid(row=0, column=0, sticky=tk.EW)
-        ttk.Button(
-            key_row, text="设置", width=4,
+        self._btn_set_key = ttk.Button(
+            key_row, text=self._t("btn_set"), width=4,
             command=self._capture_rule_key,
-        ).grid(row=0, column=1, padx=(3, 0))
-        ttk.Label(
+        )
+        self._btn_set_key.grid(row=0, column=1, padx=(3, 0))
+        self._lbl_hint_key = ttk.Label(
             g,
-            text="支持键盘按键或鼠标动作",
+            text=self._t("hint_key"),
             foreground="gray",
             font=("TkDefaultFont", 8),
-        ).grid(row=3, column=1, sticky=tk.W)
+        )
+        self._lbl_hint_key.grid(row=3, column=1, sticky=tk.W)
 
         # Threshold
-        lbl(4, "匹配阈值:")
+        lbl(4, "lbl_threshold")
         thr_row = ttk.Frame(g)
         thr_row.grid(row=4, column=1, sticky=tk.EW, pady=2)
         thr_row.columnconfigure(0, weight=1)
@@ -501,7 +732,7 @@ class App:
         self._lbl_thr.grid(row=0, column=1, padx=(4, 0))
 
         # Cooldown
-        lbl(5, "冷却时间 (s):")
+        lbl(5, "lbl_cooldown")
         self._var_cooldown = tk.DoubleVar(value=1.0)
         ttk.Spinbox(
             g,
@@ -515,12 +746,11 @@ class App:
 
         # Enabled
         self._var_enabled = tk.BooleanVar(value=True)
-        ttk.Checkbutton(g, text="启用此规则", variable=self._var_enabled).grid(
-            row=6, column=1, sticky=tk.W, pady=2
-        )
+        self._chk_enabled = ttk.Checkbutton(g, text=self._t("chk_enable"), variable=self._var_enabled)
+        self._chk_enabled.grid(row=6, column=1, sticky=tk.W, pady=2)
 
         # Click offset
-        lbl(7, "点击偏移 (px):")
+        lbl(7, "lbl_offset")
         offset_row = ttk.Frame(g)
         offset_row.grid(row=7, column=1, sticky=tk.W, pady=2)
         self._var_offset_x = tk.IntVar(value=0)
@@ -533,12 +763,13 @@ class App:
         ttk.Spinbox(
             offset_row, from_=-9999, to=9999, textvariable=self._var_offset_y, width=6
         ).pack(side=tk.LEFT, padx=(2, 0))
-        ttk.Label(
+        self._lbl_hint_offset = ttk.Label(
             g,
-            text="相对模板中心的像素偏移，(0, 0) 即点击中心",
+            text=self._t("hint_offset"),
             foreground="gray",
             font=("TkDefaultFont", 8),
-        ).grid(row=8, column=1, sticky=tk.W)
+        )
+        self._lbl_hint_offset.grid(row=8, column=1, sticky=tk.W)
 
         ttk.Separator(g, orient=tk.HORIZONTAL).grid(
             row=9, column=0, columnspan=2, sticky=tk.EW, pady=6
@@ -547,7 +778,7 @@ class App:
         # Preview
         self._lbl_preview = ttk.Label(
             g,
-            text="未选择图片",
+            text=self._t("no_image"),
             anchor=tk.CENTER,
             relief="groove",
         )
@@ -556,20 +787,18 @@ class App:
         )
 
         # Apply button
-        ttk.Button(g, text="保存修改", command=self._apply_changes).grid(
-            row=11, column=0, columnspan=2, sticky=tk.EW
-        )
+        self._btn_apply = ttk.Button(g, text=self._t("btn_apply"), command=self._apply_changes)
+        self._btn_apply.grid(row=11, column=0, columnspan=2, sticky=tk.EW)
 
     # ── Log panel ─────────────────────────────────────────────────────────────
     def _build_log(self) -> None:
-        lf = ttk.LabelFrame(self.root, text="运行日志", padding=2)
-        lf.pack(fill=tk.BOTH, padx=4, pady=(0, 4))
+        self._lf_log = ttk.LabelFrame(self.root, text=self._t("frame_log"), padding=2)
+        self._lf_log.pack(fill=tk.BOTH, padx=4, pady=(0, 4))
 
-        ttk.Button(lf, text="清除", command=self._clear_log).pack(
-            anchor=tk.W, pady=(0, 2)
-        )
+        self._btn_clear_log = ttk.Button(self._lf_log, text=self._t("btn_clear"), command=self._clear_log)
+        self._btn_clear_log.pack(anchor=tk.W, pady=(0, 2))
 
-        log_frame = ttk.Frame(lf)
+        log_frame = ttk.Frame(self._lf_log)
         log_frame.pack(fill=tk.BOTH, expand=True)
 
         self._log_txt = tk.Text(
@@ -769,7 +998,7 @@ class App:
 
     def _update_preview(self, path: str) -> None:
         if not path or not os.path.isfile(path):
-            self._lbl_preview.config(image="", text="未选择图片")
+            self._lbl_preview.config(image="", text=self._t("no_image"))
             self._lbl_preview.image = None  # type: ignore[attr-defined]
             return
         try:
@@ -779,7 +1008,7 @@ class App:
             self._lbl_preview.config(image=photo, text="")
             self._lbl_preview.image = photo  # type: ignore[attr-defined]  # prevent GC
         except Exception:  # noqa: BLE001
-            self._lbl_preview.config(image="", text="预览失败")
+            self._lbl_preview.config(image="", text=self._t("preview_fail"))
             self._lbl_preview.image = None  # type: ignore[attr-defined]
 
     def _clear_settings(self) -> None:
@@ -791,7 +1020,7 @@ class App:
         self._var_enabled.set(True)
         self._var_offset_x.set(0)
         self._var_offset_y.set(0)
-        self._lbl_preview.config(image="", text="未选择图片")
+        self._lbl_preview.config(image="", text=self._t("no_image"))
         self._lbl_preview.image = None  # type: ignore[attr-defined]
 
     # ── Scanner control ───────────────────────────────────────────────────────
@@ -826,7 +1055,8 @@ class App:
         self.scanner.start()
         self._btn_start.config(state=tk.DISABLED)
         self._btn_stop.config(state=tk.NORMAL)
-        self._var_status.set("● 运行中")
+        self._status_key = "status_running"
+        self._var_status.set(self._t("status_running"))
 
     def _stop(self) -> None:
         if self.scanner:
@@ -834,7 +1064,8 @@ class App:
             self.scanner = None
         self._btn_start.config(state=tk.NORMAL)
         self._btn_stop.config(state=tk.DISABLED)
-        self._var_status.set("● 已停止")
+        self._status_key = "status_stopped"
+        self._var_status.set(self._t("status_stopped"))
 
     # ── Global hotkey listener ─────────────────────────────────────────────────
     def _to_pynput_hotkey(self, hotkey: str) -> str:
@@ -994,11 +1225,13 @@ class App:
         self._update_title()
 
     def _save_settings(self) -> None:
-        """Persist the active profile name to settings.json."""
+        """Persist the active profile name and language to settings.json."""
         try:
             with open(_SETTINGS_PATH, "w", encoding="utf-8") as f:
-                json.dump({"active_profile": self._current_profile or ""}, f,
-                          indent=2, ensure_ascii=False)
+                json.dump({
+                    "active_profile": self._current_profile or "",
+                    "language": self._lang,
+                }, f, indent=2, ensure_ascii=False)
         except OSError:
             pass  # non-critical
 
