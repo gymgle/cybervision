@@ -1,4 +1,4 @@
-"""Auto Player — Screen recognition and auto-key-press tool."""
+"""Auto Key Click (按键精灵) — Screen recognition and auto-key-press tool."""
 
 import ctypes
 import importlib.util
@@ -12,7 +12,9 @@ import time
 import tkinter as tk
 from dataclasses import dataclass, field
 from tkinter import filedialog, messagebox, ttk
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
+
+from translations import TRANSLATIONS as _TRANSLATIONS
 
 # ── Third-party imports with graceful missing-dependency error ─────────────────
 # Single try/except: if ANY package is absent the except handler always exits,
@@ -165,12 +167,14 @@ class Scanner(threading.Thread):
         interval_ms: int,
         monitor_idx: int,
         log_q: "queue.Queue[str]",
+        t: Callable[[str], str] = lambda k: k,
     ) -> None:
         super().__init__(daemon=True)
         self.rules = rules
         self.interval_ms = interval_ms
         self.monitor_idx = monitor_idx
         self.log_q = log_q
+        self._t = t
         self._stop_evt = threading.Event()
         self._kbd = _KbdCtrl()
         self._mouse = _MouseCtrl()
@@ -190,13 +194,13 @@ class Scanner(threading.Thread):
             return
         key = parse_key(key_str)
         if key is None:
-            self._log(f"⚠ 未知动作: '{key_str}'")
+            self._log(self._t("log_unknown_action").format(key_str))
             return
         self._kbd.press(key)
         self._kbd.release(key)
 
     def run(self) -> None:
-        self._log("扫描已启动")
+        self._log(self._t("log_scan_started"))
         with mss.MSS() as sct:
             monitors = sct.monitors  # [0]=all screens, [1..n]=individual
             n = len(monitors)
@@ -219,13 +223,13 @@ class Scanner(threading.Thread):
 
                         tmpl = cv2.imread(rule.image_path, cv2.IMREAD_GRAYSCALE)
                         if tmpl is None:
-                            self._log(f"⚠ '{rule.name}': 无法读取图片")
+                            self._log(self._t("log_cant_read_image").format(rule.name))
                             continue
 
                         th, tw = tmpl.shape[:2]
                         gh, gw = gray.shape[:2]
                         if th > gh or tw > gw:
-                            self._log(f"⚠ '{rule.name}': 模板图片大于屏幕截图")
+                            self._log(self._t("log_template_too_large").format(rule.name))
                             continue
 
                         res = cv2.matchTemplate(gray, tmpl, cv2.TM_CCOEFF_NORMED)
@@ -240,123 +244,24 @@ class Scanner(threading.Thread):
                             self._trigger(rule.key, cx, cy)
                             rule.last_triggered = time.time()
                             self._log(
-                                f"✓ '{rule.name}': 匹配成功 ({max_val:.3f}) → '{rule.key}'"
+                                self._t("log_matched").format(rule.name, f"{max_val:.3f}", rule.key)
                             )
 
                 except Exception as exc:  # noqa: BLE001
-                    self._log(f"✗ 错误: {exc}")
+                    self._log(self._t("log_error").format(exc))
 
                 elapsed = time.perf_counter() - t0
                 wait = max(0.0, self.interval_ms / 1000.0 - elapsed)
                 self._stop_evt.wait(wait)
 
-        self._log("扫描已停止")
-
-
-# ── Translations ─────────────────────────────────────────────────────────────
-_TRANSLATIONS: Dict[str, Dict[str, str]] = {
-    "zh": {
-        "menu_file": "文件",
-        "menu_new_profile": "新建规则文件",
-        "menu_load_profile": "加载规则文件",
-        "menu_save_profile": "保存规则文件",
-        "menu_import_profile": "导入规则文件",
-        "menu_export_profile": "导出规则文件",
-        "menu_exit": "退出",
-        "menu_language": "语言",
-        "lang_zh": "中文",
-        "lang_en": "English",
-        "btn_start": "▶  开始",
-        "btn_stop": "■  停止",
-        "lbl_interval": "扫描间隔 (ms):",
-        "lbl_monitor": "显示器:",
-        "lbl_start_key": "启动键:",
-        "lbl_stop_key": "停止键:",
-        "btn_set": "设置",
-        "status_ready": "● 就绪",
-        "status_running": "● 运行中",
-        "status_stopped": "● 已停止",
-        "frame_rules": "规则列表",
-        "frame_config": "规则配置",
-        "btn_add": "＋ 添加",
-        "btn_remove": "－ 删除",
-        "col_name": "规则名称",
-        "col_key": "按键",
-        "col_threshold": "阈值",
-        "col_cooldown": "冷却",
-        "col_status": "状态",
-        "lbl_rule_name": "规则名称:",
-        "lbl_template": "模板图片:",
-        "lbl_trigger_key": "触发按键:",
-        "hint_key": "支持键盘按键或鼠标动作",
-        "lbl_threshold": "匹配阈值:",
-        "lbl_cooldown": "冷却时间 (s):",
-        "chk_enable": "启用此规则",
-        "lbl_offset": "点击偏移 (px):",
-        "hint_offset": "相对模板中心的像素偏移，(0, 0) 即点击中心",
-        "no_image": "未选择图片",
-        "btn_apply": "保存修改",
-        "frame_log": "运行日志",
-        "btn_clear": "清除",
-        "monitor_all": "全部屏幕",
-        "monitor_n": "显示器 {}",
-        "preview_fail": "预览失败",
-    },
-    "en": {
-        "menu_file": "File",
-        "menu_new_profile": "New Profile",
-        "menu_load_profile": "Load Profile",
-        "menu_save_profile": "Save Profile",
-        "menu_import_profile": "Import Profile",
-        "menu_export_profile": "Export Profile",
-        "menu_exit": "Exit",
-        "menu_language": "Language",
-        "lang_zh": "中文",
-        "lang_en": "English",
-        "btn_start": "▶  Start",
-        "btn_stop": "■  Stop",
-        "lbl_interval": "Interval (ms):",
-        "lbl_monitor": "Monitor:",
-        "lbl_start_key": "Start Key:",
-        "lbl_stop_key": "Stop Key:",
-        "btn_set": "Set",
-        "status_ready": "● Ready",
-        "status_running": "● Running",
-        "status_stopped": "● Stopped",
-        "frame_rules": "Rules",
-        "frame_config": "Rule Config",
-        "btn_add": "+ Add",
-        "btn_remove": "- Remove",
-        "col_name": "Rule Name",
-        "col_key": "Key",
-        "col_threshold": "Threshold",
-        "col_cooldown": "Cooldown",
-        "col_status": "Status",
-        "lbl_rule_name": "Rule Name:",
-        "lbl_template": "Template:",
-        "lbl_trigger_key": "Trigger Key:",
-        "hint_key": "Keyboard key or mouse action",
-        "lbl_threshold": "Threshold:",
-        "lbl_cooldown": "Cooldown (s):",
-        "chk_enable": "Enable Rule",
-        "lbl_offset": "Click Offset (px):",
-        "hint_offset": "Pixel offset from template center, (0, 0) = center",
-        "no_image": "No image selected",
-        "btn_apply": "Apply Changes",
-        "frame_log": "Log",
-        "btn_clear": "Clear",
-        "monitor_all": "All Screens",
-        "monitor_n": "Monitor {}",
-        "preview_fail": "Preview failed",
-    },
-}
+        self._log(self._t("log_scan_stopped"))
 
 
 # ── GUI application ───────────────────────────────────────────────────────────
 class App:
     def __init__(self, root: tk.Tk, scale: float = 1.0) -> None:
         self.root = root
-        self.root.title("Auto Player")
+        self.root.title("Auto Key Click")
         self._set_icon(self.root)
         # Scale factor relative to a 96-DPI baseline (e.g. 2.0 on a 192-DPI display).
         self._scale: float = scale
@@ -424,9 +329,9 @@ class App:
     def _update_title(self) -> None:
         if self._current_profile:
             name = os.path.splitext(self._current_profile)[0]
-            self.root.title(f"Auto Player - {name}")
+            self.root.title(f"{self._t('app_name')} - {name}")
         else:
-            self.root.title("Auto Player")
+            self.root.title(self._t("app_name"))
 
     # ── Language helpers ──────────────────────────────────────────────────────
     def _t(self, key: str) -> str:
@@ -504,7 +409,6 @@ class App:
         self._btn_set_key.config(text=self._t("btn_set"))
         self._lbl_hint_key.config(text=self._t("hint_key"))
         self._lbl_hint_offset.config(text=self._t("hint_offset"))
-        self._chk_enabled.config(text=self._t("chk_enable"))
         self._btn_apply.config(text=self._t("btn_apply"))
 
         # Preview label — update placeholder text if no image is loaded
@@ -520,6 +424,8 @@ class App:
 
         # Monitor combobox — repopulate with translated values, preserving selection
         self._populate_monitors()
+        # Window title
+        self._update_title()
 
     # ── Toolbar ───────────────────────────────────────────────────────────────
     def _build_toolbar(self) -> None:
@@ -657,6 +563,7 @@ class App:
         vsb.pack(side=tk.RIGHT, fill=tk.Y)
 
         self._tree.bind("<<TreeviewSelect>>", self._on_select)
+        self._tree.bind("<Double-Button-1>", self._on_toggle_enabled)
 
     # ── Settings panel ────────────────────────────────────────────────────────
     def _build_settings_panel(self, parent: ttk.LabelFrame) -> None:
@@ -743,11 +650,6 @@ class App:
             width=8,
             format="%.1f",
         ).grid(row=5, column=1, sticky=tk.W, pady=2)
-
-        # Enabled
-        self._var_enabled = tk.BooleanVar(value=True)
-        self._chk_enabled = ttk.Checkbutton(g, text=self._t("chk_enable"), variable=self._var_enabled)
-        self._chk_enabled.grid(row=6, column=1, sticky=tk.W, pady=2)
 
         # Click offset
         lbl(7, "lbl_offset")
@@ -867,10 +769,27 @@ class App:
         self._var_threshold.set(r.threshold)
         self._lbl_thr.config(text=f"{r.threshold:.2f}")
         self._var_cooldown.set(r.cooldown)
-        self._var_enabled.set(r.enabled)
         self._var_offset_x.set(r.click_offset_x)
         self._var_offset_y.set(r.click_offset_y)
         self._update_preview(r.image_path)
+
+    def _on_toggle_enabled(self, _event: tk.Event) -> None:
+        """Double-click a rule row to toggle its enabled / disabled state."""
+        sel = self._tree.selection()
+        if not sel:
+            return
+        idx = self._tree.index(sel[0])
+        if idx >= len(self.rules):
+            return
+        rule = self.rules[idx]
+        rule.enabled = not rule.enabled
+        self._refresh_tree()
+        # Restore selection after tree rebuild
+        children = self._tree.get_children()
+        if idx < len(children):
+            self._tree.selection_set(children[idx])
+            self._tree.see(children[idx])
+        self._save_rules()
 
     def _apply_changes(self) -> None:
         if self._sel_idx is None:
@@ -886,7 +805,6 @@ class App:
             r.cooldown = max(0.0, float(self._var_cooldown.get()))
         except (ValueError, tk.TclError):
             pass
-        r.enabled = self._var_enabled.get()
         try:
             r.click_offset_x = int(self._var_offset_x.get())
             r.click_offset_y = int(self._var_offset_y.get())
@@ -894,7 +812,7 @@ class App:
             pass
         self._refresh_tree()
         self._save_rules()
-        self._append_log(f"规则 '{r.name}' 已保存。")
+        self._append_log(self._t("log_rule_saved").format(r.name))
 
     def _capture_rule_key(self) -> None:
         """Open a dialog to capture a keyboard key or select a mouse action."""
@@ -1017,7 +935,6 @@ class App:
         self._var_threshold.set(0.90)
         self._lbl_thr.config(text="0.90")
         self._var_cooldown.set(1.0)
-        self._var_enabled.set(True)
         self._var_offset_x.set(0)
         self._var_offset_y.set(0)
         self._lbl_preview.config(image="", text=self._t("no_image"))
@@ -1051,6 +968,7 @@ class App:
             interval_ms=self._var_interval.get(),
             monitor_idx=self._get_monitor_idx(),
             log_q=self.log_q,
+            t=self._t,
         )
         self.scanner.start()
         self._btn_start.config(state=tk.DISABLED)
@@ -1099,11 +1017,12 @@ class App:
             self._hotkey_listener = _GlobalHotKeys(mapping)
             self._hotkey_listener.start()
             self._append_log(
-                f"全局快捷键已注册 — 启动: {self._start_hotkey.upper()}  "
-                f"停止: {self._stop_hotkey.upper()}"
+                self._t("log_hotkey_registered").format(
+                    self._start_hotkey.upper(), self._stop_hotkey.upper()
+                )
             )
         except Exception as exc:  # noqa: BLE001
-            self._append_log(f"⚠ 全局快捷键注册失败: {exc}")
+            self._append_log(self._t("log_hotkey_failed").format(exc))
 
     def _configure_hotkey(self, which: str) -> None:
         """Open a capture dialog to set the global hotkey for start or stop."""
@@ -1374,7 +1293,7 @@ class App:
             self._clear_settings()
             self._update_title()
             self._save_rules()
-            self._append_log(f"已创建新规则文件: {name}")
+            self._append_log(self._t("log_profile_created").format(name))
             dlg.destroy()
 
         dlg.bind("<Return>", lambda _: _confirm())
@@ -1439,7 +1358,7 @@ class App:
             self._apply_loaded_data(data)
             self._save_rules()  # sync to _CONFIG_PATH
             self._setup_hotkey_listener()
-            self._append_log(f"已加载规则文件: {os.path.splitext(fname)[0]}")
+            self._append_log(self._t("log_profile_loaded").format(os.path.splitext(fname)[0]))
             dlg.destroy()
 
         def _delete() -> None:
@@ -1489,7 +1408,7 @@ class App:
             }
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
-            self._append_log(f"规则已导出至: {path}")
+            self._append_log(self._t("log_rules_exported").format(path))
         except OSError as exc:
             messagebox.showerror("导出失败", str(exc))
 
@@ -1551,13 +1470,13 @@ class App:
             except OSError as exc:
                 messagebox.showerror("导入失败", str(exc), parent=dlg)
                 return
-            self._append_log(f"已导入规则文件: {name}")
+            self._append_log(self._t("log_profile_imported").format(name))
             if load_var.get():
                 self._current_profile = fname
                 self._apply_loaded_data(data)
                 self._save_rules()
                 self._setup_hotkey_listener()
-                self._append_log(f"已加载规则文件: {name}")
+                self._append_log(self._t("log_profile_loaded").format(name))
             dlg.destroy()
 
         dlg.bind("<Return>", lambda _: _confirm())
