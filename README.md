@@ -1,17 +1,17 @@
-# Auto Player
+# CyberVision
 
-基于屏幕图像识别自动触发键鼠动作的小工具（Windows）。
+A lightweight Windows tool that watches the screen for image matches and automatically triggers keyboard or mouse actions.
 
-## 环境要求
+## Requirements
 
 - Python 3.9+
-- 依赖包见 `requirements.txt`
+- Dependencies listed in `requirements.txt`
 
 ```bash
 pip install -r requirements.txt
 ```
 
-## 运行
+## Run
 
 ```bash
 python main.py
@@ -19,60 +19,60 @@ python main.py
 
 ---
 
-## 打包为 Windows 可执行文件（PyInstaller）
+## Build a Windows Executable (PyInstaller)
 
-### 1. 安装 PyInstaller
+### 1. Install PyInstaller
 
 ```bash
 pip install pyinstaller
 ```
 
-### 2. 一键打包（推荐）
+### 2. One-command build (recommended)
 
 ```bash
-pyinstaller --onefile --windowed --noupx --icon=icon.ico --name="AutoPlayer" --add-data "icon.ico;." main.py
+pyinstaller --onefile --windowed --noupx --icon=icon.ico --name="CyberVision" --add-data "icon.ico;." main.py
 ```
 
-| 参数 | 说明 |
+| Flag | Description |
 |---|---|
-| `--onefile` | 打包为单个 `.exe` 文件 |
-| `--windowed` | 不弹出控制台窗口（GUI 程序必选） |
-| `--noupx` | 禁用 UPX 压缩，避免杀毒软件误报 |
-| `--icon=icon.ico` | 设置 exe 文件本身的图标（资源管理器显示） |
-| `--add-data "icon.ico;."` | 将 `icon.ico` 打包进 exe，运行时窗口/弹窗图标才能生效 |
-| `--name="AutoPlayer"` | 输出文件名 |
+| `--onefile` | Bundle everything into a single `.exe` |
+| `--windowed` | Suppress the console window (required for GUI apps) |
+| `--noupx` | Disable UPX compression to avoid antivirus false positives |
+| `--icon=icon.ico` | Set the exe icon shown in Explorer |
+| `--add-data "icon.ico;."` | Embed `icon.ico` so window/dialog icons work at runtime |
+| `--name="CyberVision"` | Output file name |
 
-打包完成后，可执行文件位于：
+The executable will be placed at:
 
 ```
-dist/AutoPlayer.exe
+dist/CyberVision.exe
 ```
 
-### 3. 包含配置文件和 profiles 目录
+### 3. Include config files and the profiles directory
 
-如果需要将 `profiles/` 目录和 `settings.json` 一并打包（让程序首次运行即有默认配置），可以使用 `--add-data`：
+To bundle the `profiles/` directory and `settings.json` so the app has a default config on first run:
 
 ```bash
-pyinstaller --onefile --windowed --noupx --icon=icon.ico --name="AutoPlayer" ^
+pyinstaller --onefile --windowed --noupx --icon=icon.ico --name="CyberVision" ^
   --add-data "icon.ico;." ^
   --add-data "profiles;profiles" ^
   --add-data "settings.json;." ^
   main.py
 ```
 
-> **注意**：`--add-data` 在 Windows 下使用分号 `;` 分隔源路径和目标路径。
+> **Note:** On Windows, `--add-data` uses a semicolon `;` to separate the source path from the destination path.
 
-### 4. 使用 spec 文件（高级）
+### 4. Using a spec file (advanced)
 
-首次打包后会生成 `AutoPlayer.spec`，可直接修改后复用：
+After the first build a `CyberVision.spec` file is generated. You can edit and reuse it directly:
 
 ```bash
-pyinstaller AutoPlayer.spec
+pyinstaller CyberVision.spec
 ```
 
-### 5. 清理构建产物
+### 5. Clean build artifacts
 
 ```bash
 rmdir /s /q build dist
-del AutoPlayer.spec
+del CyberVision.spec
 ```

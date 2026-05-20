@@ -1,4 +1,4 @@
-"""Auto Key Click (按键精灵) — Screen recognition and auto-key-press tool."""
+"""CyberVision (赛博幻视) — Screen recognition and auto-key-press tool."""
 
 import ctypes
 import importlib.util
@@ -261,7 +261,7 @@ class Scanner(threading.Thread):
 class App:
     def __init__(self, root: tk.Tk, scale: float = 1.0) -> None:
         self.root = root
-        self.root.title("Auto Key Click")
+        self.root.title("CyberVision")
         self._set_icon(self.root)
         # Scale factor relative to a 96-DPI baseline (e.g. 2.0 on a 192-DPI display).
         self._scale: float = scale

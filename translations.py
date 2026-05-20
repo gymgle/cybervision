@@ -1,10 +1,10 @@
-"""Translations for Auto Key Click (按键精灵)."""
+"""Translations for CyberVision (赛博幻视)."""
 
 from typing import Dict
 
 TRANSLATIONS: Dict[str, Dict[str, str]] = {
     "zh": {
-        "app_name": "按键精灵",
+        "app_name": "赛博幻视",
         "menu_file": "文件",
         "menu_new_profile": "新建规则文件",
         "menu_load_profile": "加载规则文件",
@@ -66,7 +66,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "log_profile_imported": "已导入规则文件: {}",
     },
     "en": {
-        "app_name": "Auto Key Click",
+        "app_name": "CyberVision",
         "menu_file": "File",
         "menu_new_profile": "New Profile",
         "menu_load_profile": "Load Profile",
