@@ -4,7 +4,7 @@ import os
 import queue
 import threading
 import time
-from typing import Callable, List
+from collections.abc import Callable
 
 from cybervision.constants import parse_key, parse_mouse
 from cybervision.deps import _KbdCtrl, _MouseCtrl, cv2, mss, np
@@ -16,7 +16,7 @@ class Scanner(threading.Thread):
 
     def __init__(
         self,
-        rules: List[Rule],
+        rules: list[Rule],
         interval_ms: int,
         monitor_idx: int,
         log_q: "queue.Queue[str]",
@@ -69,12 +69,17 @@ class Scanner(threading.Thread):
                     for rule in self.rules:
                         if not rule.enabled:
                             continue
-                        if not rule.image_path or not os.path.isfile(rule.image_path):
+                        if not rule.image_path:
+                            continue
+                        if not os.path.isfile(rule.image_path):
+                            self._log(self._t("log_image_not_found").format(rule.name))
                             continue
                         if now - rule.last_triggered < rule.cooldown:
                             continue
 
-                        tmpl = cv2.imread(rule.image_path, cv2.IMREAD_GRAYSCALE)
+                        with open(rule.image_path, "rb") as _f:
+                            _buf = np.frombuffer(_f.read(), dtype=np.uint8)
+                        tmpl = cv2.imdecode(_buf, cv2.IMREAD_GRAYSCALE)
                         if tmpl is None:
                             self._log(self._t("log_cant_read_image").format(rule.name))
                             continue

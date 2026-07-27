@@ -1,8 +1,7 @@
 """Translations for CyberVision (赛博幻视)."""
 
-from typing import Dict
 
-TRANSLATIONS: Dict[str, Dict[str, str]] = {
+TRANSLATIONS: dict[str, dict[str, str]] = {
     "zh": {
         "app_name": "赛博幻视",
         "menu_file": "文件",
@@ -53,6 +52,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "log_scan_started": "扫描已启动",
         "log_scan_stopped": "扫描已停止",
         "log_unknown_action": "⚠ 未知动作: '{}'",
+        "log_image_not_found": "⚠ '{}': 图片文件不存在",
         "log_cant_read_image": "⚠ '{}': 无法读取图片",
         "log_template_too_large": "⚠ '{}': 模板图片大于屏幕截图",
         "log_matched": "✓ '{}': 匹配成功 ({}) → '{}'",
@@ -115,6 +115,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "log_scan_started": "Scanner started",
         "log_scan_stopped": "Scanner stopped",
         "log_unknown_action": "⚠ Unknown action: '{}'",
+        "log_image_not_found": "⚠ '{}': Image file not found",
         "log_cant_read_image": "⚠ '{}': Cannot read image",
         "log_template_too_large": "⚠ '{}': Template larger than screen capture",
         "log_matched": "✓ '{}': Matched ({}) → '{}'",
